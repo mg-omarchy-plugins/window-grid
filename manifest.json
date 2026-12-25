@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "mg.window-grid",
+  "name": "Window grid",
+  "version": "0.1.0",
+  "author": "mg",
+  "description": "Tiles windows on a grid you pick, and moves and resizes them by cells",
+  "kinds": [
+    "overlay"
+  ],
+  "entryPoints": {
+    "overlay": "Selector.qml"
+  }
+}

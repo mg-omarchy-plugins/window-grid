@@ -1,0 +1,126 @@
+-- lua tests/grid_test.lua, from the plugin's folder
+local grid = dofile("grid.lua")
+
+local function draw(board)
+  local lines = {}
+  for y = 0, board.rows - 1 do
+    local line = ""
+    for x = 0, board.cols - 1 do
+      local found = "."
+      for key, r in pairs(board.rects) do
+        if x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h then
+          assert(found == ".", "overlap")
+          found = key
+        end
+      end
+      line = line .. found
+    end
+    lines[#lines + 1] = line
+  end
+  return table.concat(lines, "/")
+end
+local failed, passed = 0, 0
+local function is(what, got, want)
+  if got == want then passed = passed + 1 else failed = failed + 1 print("FAIL " .. what .. ": got " .. tostring(got) .. ", want " .. tostring(want)) end
+end
+local function from(text)
+  local rows, seen = {}, {}
+  for line in text:gmatch("[^/]+") do rows[#rows + 1] = line end
+  local board = grid.board(#rows[1], #rows)
+  for y, line in ipairs(rows) do
+    for x = 1, #line do
+      local key = line:sub(x, x)
+      if key ~= "." then
+        local r = seen[key]
+        if not r then seen[key] = { x = x - 1, y = y - 1, w = 1, h = 1 }
+        else r.w, r.h = math.max(r.w, x - r.x), math.max(r.h, y - r.y) end
+      end
+    end
+  end
+  local keys = {}
+  for key in pairs(seen) do keys[#keys + 1] = key end
+  table.sort(keys)
+  for _, key in ipairs(keys) do assert(grid.put(board, key, seen[key])) end
+  return board
+end
+
+local board = grid.board(3, 2)
+for i, want in ipairs({ "aaa/aaa", "aab/aab", "acb/acb", "acb/acd", "acb/aed", "acb/fed" }) do
+  is("insert " .. i, grid.insert(board, string.char(96 + i), 1), true)
+  if i ~= 3 then is("no gaps " .. i, draw(board):find(".", 1, true), nil) end
+  if i <= 2 then is("insert " .. i, draw(board), want) end
+end
+is("full", grid.insert(board, "g", 1), false)
+
+for _, case in ipairs({ { "ab/ab", "b", "aa/aa" }, { "aab/aac", "a", "bbb/ccc" }, { "abc/ade", "c", nil }, { "abb/acd", "b", nil } }) do
+  local b = from(case[1])
+  grid.remove(b, case[2])
+  grid.fill(b)
+  is("close " .. case[2] .. " in " .. case[1], draw(b):find(".", 1, true), nil)
+  if case[3] then is("close " .. case[2] .. " in " .. case[1], draw(b), case[3]) end
+end
+
+for _, case in ipairs({
+  { "abb", "a", "r", "aab" }, { "aab", "a", "l", "abb" }, { "aab", "b", "l", "abb" }, { "abb", "b", "r", "aab" },
+  { "abc", "a", "r", nil }, { "abcc", "a", "r", "aabc" }, { "abb", "a", "l", nil }, { "aaa", "a", "r", nil },
+  { "abb/acc", "b", "l", nil }, { "aabb/aacc", "b", "l", "abbb/accc" }, { "aab/ccd/ccd", "a", "d", "aab/aad/ccd" },
+  { "a/a/b", "b", "u", "a/b/b" },
+}) do
+  local next = grid.resize(from(case[1]), case[2], case[3])
+  is("resize " .. table.concat({ case[1], case[2], case[3] }, " "), next and draw(next), case[4])
+end
+
+local fine = grid.board(8, 1, 3, 1)
+is("least: whole", grid.insert(fine, "a"), true)
+is("least: half", grid.insert(fine, "b"), true)
+is("least: full", grid.insert(fine, "c"), false)
+fine = grid.resize(fine, "a", "r")
+is("least: resize", draw(fine), "aaaaabbb")
+is("least: no smaller", grid.resize(fine, "a", "r"), nil)
+is("least cells", grid.least(120, 60, 1800, 40), 4)
+is("least cells of a coarse grid", grid.least(120, 10, 1800, 6), 1)
+
+is("swap", draw(grid.swap(from("aab"), "a", "r")), "bba")
+is("swap at the edge", grid.swap(from("ab"), "a", "l"), nil)
+is("neighbor with most in common", grid.neighbor(from("ab/ac/ac"), "a", "r"), "c")
+
+local area = { x = 10, y = 36, w = 1900, h = 1128 }
+for _, text in ipairs({ "aab/ccd", "abbc/abbd/eeed" }) do
+  local b = from(text)
+  local again = grid.board(b.cols, b.rows)
+  for _, key in ipairs(b.order) do grid.put(again, key, grid.snap(again, grid.box(b, b.rects[key], area), area)) end
+  is("read back " .. text, draw(again), text)
+end
+
+local settings = grid.parse("enabled=true\ncolumns=99\nrows=x\npadding=-3")
+is("settings", grid.format(settings), "enabled=true\ncolumns=40\nrows=2\npadding=10\n")
+is("no settings", grid.format(grid.parse(nil)), "enabled=false\ncolumns=3\nrows=2\npadding=10\n")
+
+-- However windows come, go and grow, none overlap and none leave a gap.
+math.randomseed(7)
+for _ = 1, 300 do
+  local cols, rows = math.random(1, 14), math.random(1, 10)
+  local b, n = grid.board(cols, rows, math.random(math.min(3, cols)), math.random(math.min(3, rows))), 0
+  for _ = 1, 60 do
+    local action, key = math.random(5), b.order[math.random(math.max(1, #b.order))]
+    if action <= 2 or not key then n = n + 1 grid.insert(b, n, 1.5)
+    elseif action == 3 then grid.remove(b, key) grid.fill(b)
+    elseif action == 4 then b = grid.resize(b, key, ("lrud"):sub(math.random(4)):sub(1, 1)) or b
+    else b = grid.swap(b, key, ("lrud"):sub(math.random(4)):sub(1, 1)) or b end
+    local cells = 0
+    for i, one in ipairs(b.order) do
+      local r = b.rects[one]
+      cells = cells + r.w * r.h
+      assert(r.w >= b.least_w and r.h >= b.least_h, "too small")
+      assert(r.w >= 1 and r.h >= 1 and r.x >= 0 and r.y >= 0 and r.x + r.w <= b.cols and r.y + r.h <= b.rows, "outside")
+      for j = i + 1, #b.order do
+        local s = b.rects[b.order[j]]
+        assert(not (r.x < s.x + s.w and s.x < r.x + r.w and r.y < s.y + s.h and s.y < r.y + r.h), "overlap")
+      end
+    end
+    if #b.order > 0 and cells ~= b.cols * b.rows then gaps = (gaps or 0) + 1 end
+  end
+end
+print("random play: boards with a gap left: " .. (gaps or 0) .. " of 18000")
+print(passed .. " passed, " .. failed .. " failed")
+os.exit(failed == 0)

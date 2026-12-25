@@ -1,0 +1,9 @@
+{
+  "columns": "Columns",
+  "rows": "Rows",
+  "padding": "Padding",
+  "off": "Turn off",
+  "hint": "←→ columns   ↑↓ rows   − + padding",
+  "missing": "The grid is not loaded in Hyprland. The README has the line to add to hyprland.lua.",
+  "apply": "Apply"
+}

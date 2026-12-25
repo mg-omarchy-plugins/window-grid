@@ -1,0 +1,585 @@
+-- A grid layout for Hyprland: windows cover whole cells, together always fill
+-- the screen, and move and grow by cells.
+--
+-- At the end of ~/.config/hypr/hyprland.lua, after everything that sets gaps:
+--   dofile(os.getenv("HOME") .. "/.config/omarchy/plugins/mg.window-grid/grid.lua").setup()
+--
+-- The first half is plain logic, tested without Hyprland (tests/grid_test.lua).
+-- A rect is { x, y, w, h } in cells, counted from 0. A board holds the size of
+-- the grid, the rects by window address, and the order they came in.
+
+local M = {}
+
+-- ---------------------------------------------------------------- the board
+
+local AXES = {
+  x = { at = "x", size = "w", cross = "y", breadth = "h", max = "cols", least = "least_w" },
+  y = { at = "y", size = "h", cross = "x", breadth = "w", max = "rows", least = "least_h" },
+}
+local DIRECTIONS = {
+  l = { axis = AXES.x, step = -1 }, r = { axis = AXES.x, step = 1 },
+  u = { axis = AXES.y, step = -1 }, d = { axis = AXES.y, step = 1 },
+}
+
+-- least_w and least_h are the fewest cells a window is made to have, for grids
+-- with cells too small to use on their own.
+function M.board(cols, rows, least_w, least_h)
+  return { cols = cols, rows = rows, least_w = least_w or 1, least_h = least_h or 1, rects = {}, order = {} }
+end
+
+-- How many cells it takes to show some pixels of window beside the padding.
+function M.least(pixels, padding, full, count)
+  return math.max(1, math.min(count, math.ceil((pixels + padding) * count / full)))
+end
+
+function M.copy(board)
+  local next = M.board(board.cols, board.rows, board.least_w, board.least_h)
+  for i, key in ipairs(board.order) do
+    local r = board.rects[key]
+    next.order[i] = key
+    next.rects[key] = { x = r.x, y = r.y, w = r.w, h = r.h }
+  end
+  return next
+end
+
+local function overlap(a, b)
+  return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h
+end
+
+local function inside(board, r)
+  return r.x >= 0 and r.y >= 0 and r.w >= 1 and r.h >= 1 and r.x + r.w <= board.cols and r.y + r.h <= board.rows
+end
+
+local function is_free(board, r)
+  if not inside(board, r) then return false end
+  for _, key in ipairs(board.order) do
+    if overlap(board.rects[key], r) then return false end
+  end
+  return true
+end
+
+-- Puts a window on cells of its own. False when they are taken.
+function M.put(board, key, r)
+  if board.rects[key] or not is_free(board, r) then return false end
+  board.rects[key] = { x = r.x, y = r.y, w = r.w, h = r.h }
+  table.insert(board.order, key)
+  return true
+end
+
+function M.remove(board, key)
+  board.rects[key] = nil
+  for i, other in ipairs(board.order) do
+    if other == key then table.remove(board.order, i) break end
+  end
+end
+
+local function first_free(board)
+  for y = 0, board.rows - 1 do
+    for x = 0, board.cols - 1 do
+      if is_free(board, { x = x, y = y, w = 1, h = 1 }) then return { x = x, y = y, w = 1, h = 1 } end
+    end
+  end
+end
+
+-- The strip of cells right outside one side of a rect.
+local function strip(r, direction)
+  local a = direction.axis
+  local s = { x = r.x, y = r.y, w = r.w, h = r.h }
+  s[a.at] = direction.step > 0 and r[a.at] + r[a.size] or r[a.at] - 1
+  s[a.size] = 1
+  return s
+end
+
+local function extend(r, direction, by)
+  local a = direction.axis
+  r[a.size] = r[a.size] + by
+  if direction.step < 0 then r[a.at] = r[a.at] - by end
+end
+
+-- When everything along one side of a gap fits that side exactly, all of it
+-- grows into the gap together, so that the rest stays as it was.
+local function close_gap(board, gap)
+  for _, name in ipairs({ "l", "r", "u", "d" }) do
+    local direction = DIRECTIONS[name]
+    local a = direction.axis
+    local covered, growing, fits = 0, {}, true
+    local side = strip(gap, direction)
+    for _, key in ipairs(board.order) do
+      local r = board.rects[key]
+      if overlap(r, side) then
+        if r[a.cross] < gap[a.cross] or r[a.cross] + r[a.breadth] > gap[a.cross] + gap[a.breadth] then fits = false end
+        covered = covered + r[a.breadth]
+        table.insert(growing, r)
+      end
+    end
+    if fits and covered == gap[a.breadth] then
+      local back = { axis = a, step = -direction.step }
+      for _, r in ipairs(growing) do extend(r, back, gap[a.size]) end
+      return true
+    end
+  end
+  return false
+end
+
+-- Stretches windows over the cells nobody has.
+function M.fill(board)
+  if #board.order == 0 then return end
+  while true do
+    local gap = first_free(board)
+    if not gap then return end
+    local wider = { x = gap.x, y = gap.y, w = gap.w + 1, h = gap.h }
+    while is_free(board, wider) do gap.w = wider.w wider.w = wider.w + 1 end
+    local taller = { x = gap.x, y = gap.y, w = gap.w, h = gap.h + 1 }
+    while is_free(board, taller) do gap.h = taller.h taller.h = taller.h + 1 end
+
+    if not close_gap(board, gap) then
+      local grew = false
+      for _, key in ipairs(board.order) do
+        for _, name in ipairs({ "r", "l", "d", "u" }) do
+          local r = board.rects[key]
+          while is_free(board, strip(r, DIRECTIONS[name])) do
+            extend(r, DIRECTIONS[name], 1)
+            grew = true
+          end
+        end
+      end
+      if not grew then return end
+    end
+  end
+end
+
+-- Finds room for a window: a gap, or else half of the largest one, cut across
+-- its longer side. The aspect is a cell's width over its height. False when
+-- every window is as small as they get.
+function M.insert(board, key, aspect)
+  if #board.order == 0 then return M.put(board, key, { x = 0, y = 0, w = board.cols, h = board.rows }) end
+  local gap = first_free(board)
+  if gap then
+    M.put(board, key, gap)
+    M.fill(board)
+    return true
+  end
+
+  local function splits(r, a) return r[a.size] >= 2 * board[a.least] end
+  local largest
+  for _, other in ipairs(board.order) do
+    local r = board.rects[other]
+    if (splits(r, AXES.x) or splits(r, AXES.y)) and (not largest or r.w * r.h >= largest.w * largest.h) then largest = r end
+  end
+  if not largest then return false end
+
+  local a = (not splits(largest, AXES.y) or (splits(largest, AXES.x) and largest.w * (aspect or 1) >= largest.h)) and AXES.x or AXES.y
+  local r = { x = largest.x, y = largest.y, w = largest.w, h = largest.h }
+  r[a.size] = math.floor(largest[a.size] / 2)
+  largest[a.size] = largest[a.size] - r[a.size]
+  r[a.at] = largest[a.at] + largest[a.size]
+  return M.put(board, key, r)
+end
+
+-- Moves the line a window ends (or starts) at by one cell, with all that
+-- shares the line. Windows with no cell to give pass the push on.
+local function move_line(board, a, key, at_end, step)
+  local r = board.rects[key]
+  local line = at_end and r[a.at] + r[a.size] or r[a.at]
+  if line <= 0 or line >= board[a.max] then return false end
+
+  local from, to = r[a.cross], r[a.cross] + r[a.breadth]
+  local before, after, found = {}, {}, {}
+  local grew = true
+  while grew do
+    grew = false
+    for _, other in ipairs(board.order) do
+      local o = board.rects[other]
+      local ends, starts = o[a.at] + o[a.size] == line, o[a.at] == line
+      if not found[other] and (ends or starts) and o[a.cross] < to and o[a.cross] + o[a.breadth] > from then
+        found[other] = true
+        table.insert(ends and before or after, other)
+        from, to = math.min(from, o[a.cross]), math.max(to, o[a.cross] + o[a.breadth])
+        grew = true
+      end
+    end
+  end
+
+  for _, other in ipairs(step > 0 and after or before) do
+    if board.rects[other][a.size] <= board[a.least] and not move_line(board, a, other, step > 0, step) then return false end
+  end
+  for _, other in ipairs(before) do board.rects[other][a.size] = board.rects[other][a.size] + step end
+  for _, other in ipairs(after) do
+    board.rects[other][a.at] = board.rects[other][a.at] + step
+    board.rects[other][a.size] = board.rects[other][a.size] - step
+  end
+  return true
+end
+
+-- An arrow moves the window's far edge that way: the right or lower one, or
+-- the opposite one when that is at the edge of the screen. Gives the new board,
+-- or nil when there is no room.
+function M.resize(board, key, name)
+  local direction = DIRECTIONS[name]
+  local a = direction.axis
+  local r = board.rects[key]
+  if not r then return nil end
+  local next = M.copy(board)
+  local at_end = r[a.at] + r[a.size] < board[a.max]
+  if r[a.size] <= board[a.least] and at_end == (direction.step < 0) then return nil end
+  return move_line(next, a, key, at_end, direction.step) and next or nil
+end
+
+-- The window next to one, the nearest and then the one with the most in common.
+function M.neighbor(board, key, name)
+  local direction = DIRECTIONS[name]
+  local a = direction.axis
+  local r = board.rects[key]
+  if not r then return nil end
+  local best, best_distance, best_shared
+  for _, other in ipairs(board.order) do
+    local o = board.rects[other]
+    local distance = direction.step > 0 and o[a.at] - (r[a.at] + r[a.size]) or r[a.at] - (o[a.at] + o[a.size])
+    local shared = math.min(r[a.cross] + r[a.breadth], o[a.cross] + o[a.breadth]) - math.max(r[a.cross], o[a.cross])
+    if other ~= key and distance >= 0 and shared > 0
+        and (not best or distance < best_distance or (distance == best_distance and shared > best_shared)) then
+      best, best_distance, best_shared = other, distance, shared
+    end
+  end
+  return best
+end
+
+function M.swap(board, key, name)
+  local other = M.neighbor(board, key, name)
+  if not other then return nil end
+  local next = M.copy(board)
+  next.rects[key], next.rects[other] = next.rects[other], next.rects[key]
+  return next
+end
+
+-- The cells a box on screen is closest to.
+function M.snap(board, box, area)
+  local function near(at, size, from, full, count)
+    local first = math.floor((at - from) / full * count + 0.5)
+    local last = math.floor((at + size - from) / full * count + 0.5)
+    first = math.max(0, math.min(count - 1, first))
+    return first, math.max(1, math.min(count, last) - first)
+  end
+  local r = {}
+  r.x, r.w = near(box.x, box.w, area.x, area.w, board.cols)
+  r.y, r.h = near(box.y, box.h, area.y, area.h, board.rows)
+  return r
+end
+
+function M.box(board, r, area)
+  local function edge(cell, from, full, count) return from + math.floor(full * cell / count + 0.5) end
+  local x, y = edge(r.x, area.x, area.w, board.cols), edge(r.y, area.y, area.h, board.rows)
+  return { x = x, y = y, w = edge(r.x + r.w, area.x, area.w, board.cols) - x, h = edge(r.y + r.h, area.y, area.h, board.rows) - y }
+end
+
+-- ------------------------------------------------------------- the settings
+
+M.MAX_COLUMNS, M.MAX_ROWS, M.MAX_PADDING = 40, 40, 60
+
+local function clamp(value, low, high, fallback)
+  value = tonumber(value)
+  if not value then return fallback end
+  return math.max(low, math.min(high, math.floor(value + 0.5)))
+end
+
+function M.parse(text)
+  local found = {}
+  for key, value in tostring(text or ""):gmatch("([%a]+)%s*=%s*([%w]+)") do found[key] = value end
+  return {
+    enabled = found.enabled == "true",
+    columns = clamp(found.columns, 1, M.MAX_COLUMNS, 3),
+    rows = clamp(found.rows, 1, M.MAX_ROWS, 2),
+    padding = clamp(found.padding, 0, M.MAX_PADDING, 10),
+  }
+end
+
+function M.format(settings)
+  return string.format("enabled=%s\ncolumns=%d\nrows=%d\npadding=%d\n",
+    tostring(settings.enabled), settings.columns, settings.rows, settings.padding)
+end
+
+-- ----------------------------------------------------------------- Hyprland
+
+local NAME = "grid"
+local LAYOUT = "lua:" .. NAME
+local OVERFLOW = "mg-grid-overflow"
+
+local settings
+local original
+-- Where each window is: { ws, x, y, w, h }. It starts empty on every config
+-- load, and is then read back from where the windows are.
+local places = {}
+local read_back = {}
+local cascade = 0
+-- The room each workspace has, without the bar and the outer padding.
+local areas = {}
+local LEAST_WIDTH, LEAST_HEIGHT = 120, 80
+
+local function new_board(ws)
+  local s, area = settings, areas[ws]
+  if not area then return M.board(s.columns, s.rows) end
+  return M.board(s.columns, s.rows, M.least(LEAST_WIDTH, s.padding, area.w, s.columns), M.least(LEAST_HEIGHT, s.padding, area.h, s.rows))
+end
+
+local function config_path()
+  return (os.getenv("XDG_CONFIG_HOME") or os.getenv("HOME") .. "/.config") .. "/omarchy/window-grid.conf"
+end
+
+local function load_settings()
+  local file = io.open(config_path(), "r")
+  local text = file and file:read("*a")
+  if file then file:close() end
+  return M.parse(text)
+end
+
+local function save_settings()
+  local file = io.open(config_path(), "w")
+  if not file then return false end
+  file:write(M.format(settings))
+  file:close()
+  return true
+end
+
+-- A comfortable size in the middle, a step on from the last one.
+local function middle(area)
+  local w, h = math.min(1100, math.floor(area.w * 0.64)), math.min(760, math.floor(area.h * 0.68))
+  local step = cascade * 36
+  return { x = math.floor(area.x + (area.w - w) / 2 + step), y = math.floor(area.y + (area.h - h) / 2 + step), w = w, h = h }
+end
+
+-- A layout may not change windows while it runs, so this happens right after.
+local function float_later(window, box)
+  local selector = "address:" .. window.address
+  hl.timer(function()
+    local current = hl.get_window(selector)
+    if not current or current.floating then return end
+    hl.dispatch(hl.dsp.window.tag({ tag = "+" .. OVERFLOW, window = selector }))
+    hl.dispatch(hl.dsp.window.float({ action = "on", window = selector }))
+    hl.dispatch(hl.dsp.window.resize({ x = box.w, y = box.h, relative = false, window = selector }))
+    hl.dispatch(hl.dsp.window.move({ x = box.x, y = box.y, relative = false, window = selector }))
+    hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = selector }))
+  end, { type = "oneshot", timeout = 1 })
+end
+
+local function remember(board, ws)
+  for _, key in ipairs(board.order) do
+    local r = board.rects[key]
+    places[key] = { ws = ws, x = r.x, y = r.y, w = r.w, h = r.h }
+  end
+end
+
+local function recalculate(ctx)
+  local targets = {}
+  for _, target in ipairs(ctx.targets) do
+    if target.window then table.insert(targets, target) end
+  end
+  if #targets == 0 then return end
+
+  local area = ctx.area
+  local ws = targets[1].window.workspace and targets[1].window.workspace.id or 0
+  areas[ws] = { w = area.w, h = area.h }
+  local board = new_board(ws)
+
+  -- A workspace can be given another number, which moves all of its windows.
+  -- One that comes from elsewhere on its own is new here.
+  local moved_from, renumbered = nil, true
+  for _, target in ipairs(targets) do
+    local place = places[target.window.address]
+    if place then
+      if place.ws == ws or (moved_from and place.ws ~= moved_from) then renumbered = false end
+      moved_from = moved_from or place.ws
+    end
+  end
+
+  local new, known = {}, false
+  for _, target in ipairs(targets) do
+    local key = target.window.address
+    local place = places[key]
+    if place and (place.ws == ws or renumbered) and M.put(board, key, place) then known = true
+    else table.insert(new, target) end
+  end
+
+  -- After a reload, or when the grid is turned on or resized.
+  if not known and not read_back[ws] then
+    local rest = {}
+    for _, target in ipairs(new) do
+      local box = target.box
+      if not (box and box.w > 0 and box.h > 0 and M.put(board, target.window.address, M.snap(board, box, area))) then
+        table.insert(rest, target)
+      end
+    end
+    new = rest
+  end
+  read_back[ws] = true
+
+  M.fill(board)
+  local aspect = (area.w / board.cols) / (area.h / board.rows)
+  local extra = {}
+  for _, target in ipairs(new) do
+    if not M.insert(board, target.window.address, aspect) then
+      places[target.window.address] = nil
+      extra[target.window.address] = true
+    end
+  end
+  remember(board, ws)
+
+  for _, target in ipairs(targets) do
+    local key = target.window.address
+    if extra[key] then
+      local box = middle(area)
+      cascade = (cascade + 1) % 4
+      target:place(box)
+      float_later(target.window, box)
+    else
+      target:place(M.box(board, board.rects[key], area))
+    end
+  end
+end
+
+-- The board of the workspace a window is on, from what is remembered.
+local function board_of(ws)
+  local board = new_board(ws)
+  for _, window in ipairs(hl.get_windows()) do
+    local place = places[window.address]
+    if place and place.ws == ws and not window.floating and window.workspace and window.workspace.id == ws then
+      M.put(board, window.address, place)
+    end
+  end
+  return board
+end
+
+-- A group is one window to the layout, known by any one of its members.
+local function key_of(window, board)
+  if board.rects[window.address] then return window.address end
+  local members = window.group and window.group.members
+  for _, member in ipairs(type(members) == "table" and members or {}) do
+    if board.rects[member.address] then return member.address end
+  end
+end
+
+-- Lays the workspace in front out again, if it is a grid.
+local function refresh()
+  local workspace = hl.get_active_workspace()
+  if workspace and workspace.tiled_layout == LAYOUT then hl.dispatch(hl.dsp.layout("refresh")) end
+end
+
+-- On the grid: change. On a floating window, or a workspace with a layout of
+-- its own: otherwise.
+local function act(change, otherwise)
+  return function()
+    local window = hl.get_active_window()
+    local workspace = window and window.workspace
+    if not window or not workspace then return end
+    if window.floating or workspace.tiled_layout ~= LAYOUT then return otherwise and hl.dispatch(otherwise(window)) end
+    if (window.fullscreen or 0) ~= 0 then return end
+    local board = board_of(workspace.id)
+    local key = key_of(window, board)
+    local next = key and change(board, key)
+    if next then
+      remember(next, workspace.id)
+      refresh()
+    end
+  end
+end
+
+local function apply()
+  if settings.enabled then
+    hl.config({ general = { layout = LAYOUT, gaps_in = math.floor(settings.padding / 2), gaps_out = settings.padding } })
+  end
+end
+
+-- Windows that found no room get another chance on a new grid.
+local function return_extra()
+  for _, window in ipairs(hl.get_windows({ tag = OVERFLOW })) do
+    local selector = "address:" .. window.address
+    hl.dispatch(hl.dsp.window.tag({ tag = "-" .. OVERFLOW, window = selector }))
+    if window.floating then hl.dispatch(hl.dsp.window.float({ action = "off", window = selector })) end
+  end
+end
+
+-- Used by the selector: mg_window_grid.set(3, 2, 10), mg_window_grid.off()
+function M.set(columns, rows, padding)
+  settings = {
+    enabled = true,
+    columns = clamp(columns, 1, M.MAX_COLUMNS, settings.columns),
+    rows = clamp(rows, 1, M.MAX_ROWS, settings.rows),
+    padding = clamp(padding, 0, M.MAX_PADDING, settings.padding),
+  }
+  save_settings()
+  places, read_back, cascade = {}, {}, 0
+  apply()
+  refresh()
+  return_extra()
+end
+
+function M.off()
+  settings.enabled = false
+  save_settings()
+  places, read_back = {}, {}
+  hl.config({ general = { layout = original.layout, gaps_in = original.gaps_in, gaps_out = original.gaps_out } })
+  return_extra()
+end
+
+local function gap(key)
+  local value = hl.get_config(key)
+  if type(value) ~= "table" then return value end
+  return { top = value.top, right = value.right, bottom = value.bottom, left = value.left }
+end
+
+local ARROWS = { l = { "LEFT", "left" }, r = { "RIGHT", "right" }, u = { "UP", "up" }, d = { "DOWN", "down" } }
+local NUDGE = 80
+
+-- Any key can be another, or false for none. Focus stays on the Super+arrows
+-- Omarchy has, unless it is given.
+function M.setup(options)
+  options = options or {}
+  local function key(name, usual)
+    if options[name] == nil then return usual end
+    return options[name]
+  end
+  local function arrows(mods, description, dispatcher)
+    if not mods then return end
+    for name, arrow in pairs(ARROWS) do
+      o.rebind(mods .. " + " .. arrow[1], description .. " " .. arrow[2], dispatcher(name), { repeating = true })
+    end
+  end
+
+  settings = load_settings()
+  original = { layout = hl.get_config("general.layout"), gaps_in = gap("general.gaps_in"), gaps_out = gap("general.gaps_out") }
+  hl.layout.register(NAME, {
+    recalculate = recalculate,
+    layout_msg = function() return true end,
+  })
+  apply()
+  hl.on("window.destroy", function(window) if window then places[window.address] = nil end end)
+
+  local selector, float = key("selector", "SUPER + T"), key("float", "SUPER + ALT + T")
+  if selector then o.rebind(selector, "Window grid", { panel = "mg.window-grid" }) end
+  if float then o.rebind(float, "Toggle window floating/tiling", hl.dsp.window.float({ action = "toggle" })) end
+
+  arrows(key("focus", false), "Focus window", function(name) return hl.dsp.focus({ direction = name }) end)
+
+  local function shift(name, amount)
+    return (name == "l" and -amount) or (name == "r" and amount) or 0, (name == "u" and -amount) or (name == "d" and amount) or 0
+  end
+  arrows(key("move", "SUPER + CTRL"), "Move window", function(name)
+    return act(function(board, window) return M.swap(board, window, name) end, function(window)
+      if window.floating then
+        local x, y = shift(name, NUDGE)
+        return hl.dsp.window.move({ x = x, y = y, relative = true })
+      end
+      return hl.dsp.window.swap({ direction = name })
+    end)
+  end)
+  arrows(key("resize", "SUPER + SHIFT"), "Resize window", function(name)
+    return act(function(board, window) return M.resize(board, window, name) end, function()
+      local x, y = shift(name, NUDGE)
+      return hl.dsp.window.resize({ x = x, y = y, relative = true })
+    end)
+  end)
+
+  _G.mg_window_grid = M
+  return M
+end
+
+return M
