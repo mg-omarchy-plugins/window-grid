@@ -148,10 +148,11 @@ function M.fill(board)
   end
 end
 
--- Finds room for a window: a gap, or else half of the largest one, cut across
--- its longer side. The aspect is a cell's width over its height. False when
--- every window is as small as they get.
-function M.insert(board, key, aspect)
+-- Finds room for a window: a gap, or else half of the one it opens beside, cut
+-- across its longer side. With none, or one too small to share, it is half of
+-- the largest. The aspect is a cell's width over its height. False when every
+-- window is as small as they get.
+function M.insert(board, key, aspect, beside)
   if #board.order == 0 then return M.put(board, key, { x = 0, y = 0, w = board.cols, h = board.rows }) end
   local gap = first_free(board)
   if gap then
@@ -161,18 +162,22 @@ function M.insert(board, key, aspect)
   end
 
   local function splits(r, a) return r[a.size] >= 2 * board[a.least] end
-  local largest
-  for _, other in ipairs(board.order) do
-    local r = board.rects[other]
-    if (splits(r, AXES.x) or splits(r, AXES.y)) and (not largest or r.w * r.h >= largest.w * largest.h) then largest = r end
+  local function shares(r) return splits(r, AXES.x) or splits(r, AXES.y) end
+  local from = beside and board.rects[beside]
+  if not from or not shares(from) then
+    from = nil
+    for _, other in ipairs(board.order) do
+      local r = board.rects[other]
+      if shares(r) and (not from or r.w * r.h >= from.w * from.h) then from = r end
+    end
   end
-  if not largest then return false end
+  if not from then return false end
 
-  local a = (not splits(largest, AXES.y) or (splits(largest, AXES.x) and largest.w * (aspect or 1) >= largest.h)) and AXES.x or AXES.y
-  local r = { x = largest.x, y = largest.y, w = largest.w, h = largest.h }
-  r[a.size] = math.floor(largest[a.size] / 2)
-  largest[a.size] = largest[a.size] - r[a.size]
-  r[a.at] = largest[a.at] + largest[a.size]
+  local a = (not splits(from, AXES.y) or (splits(from, AXES.x) and from.w * (aspect or 1) >= from.h)) and AXES.x or AXES.y
+  local r = { x = from.x, y = from.y, w = from.w, h = from.h }
+  r[a.size] = math.floor(from[a.size] / 2)
+  from[a.size] = from[a.size] - r[a.size]
+  r[a.at] = from[a.at] + from[a.size]
   return M.put(board, key, r)
 end
 
@@ -368,6 +373,17 @@ local function remember(board, ws)
   end
 end
 
+-- The window that was focused last, of those already on the board. A new one may
+-- have the focus by now, or a launcher that opened it.
+local function last_focused(board, targets)
+  local last, age
+  for _, target in ipairs(targets) do
+    local key, id = target.window.address, target.window.focus_history_id
+    if board.rects[key] and id and id >= 0 and (not age or id < age) then last, age = key, id end
+  end
+  return last
+end
+
 local function recalculate(ctx)
   local targets = {}
   for _, target in ipairs(ctx.targets) do
@@ -415,8 +431,12 @@ local function recalculate(ctx)
   M.fill(board)
   local aspect = (area.w / board.cols) / (area.h / board.rows)
   local extra = {}
+  local beside = last_focused(board, targets)
   for _, target in ipairs(new) do
-    if not M.insert(board, target.window.address, aspect) then
+    local found = M.insert(board, target.window.address, aspect, beside)
+    -- More at once go where there is most room.
+    beside = nil
+    if not found then
       places[target.window.address] = nil
       extra[target.window.address] = true
     end

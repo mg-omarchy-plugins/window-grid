@@ -2,8 +2,8 @@
 
 Tiles windows on a grid you pick, for [Omarchy](https://omarchy.org). Windows
 cover whole cells, stretch over the cells nobody uses, and move and grow by
-cells. When no window can be split any further, the next one floats in the
-middle. On very fine grids no window gets smaller than about 120 by 80 pixels.
+cells. A new window takes half of the focused one. When no window can be split
+any further, the next one floats in the middle. On very fine grids no window gets smaller than about 120 by 80 pixels.
 
 ## Install
 

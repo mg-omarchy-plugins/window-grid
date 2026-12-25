@@ -52,6 +52,17 @@ for i, want in ipairs({ "aaa/aaa", "aab/aab", "acb/acb", "acb/acd", "acb/aed", "
 end
 is("full", grid.insert(board, "g", 1), false)
 
+-- A new window takes half of the focused one, whatever the others are. With none,
+-- or one too small to share, it takes half of the largest.
+for _, case in ipairs({
+  { "ab/ab/ab/ab", "a", "ab/ab/cb/cb" }, { "ab/ab/ab/ab", "b", "ab/ab/ac/ac" }, { "aabb/aabb", "a", "acbb/acbb" }, { "aaab/aaab", "b", "aaab/aaac" },
+  { "aaab/aaab", nil, "aacb/aacb" }, { "aaab/aaab", "gone", "aacb/aacb" }, { "aaax/aaab", "b", "aacx/aacb" },
+}) do
+  local b = from(case[1])
+  is("beside " .. tostring(case[2]) .. " in " .. case[1], grid.insert(b, "c", 1, case[2]), true)
+  is("beside " .. tostring(case[2]) .. " in " .. case[1], draw(b), case[3])
+end
+
 for _, case in ipairs({ { "ab/ab", "b", "aa/aa" }, { "aab/aac", "a", "bbb/ccc" }, { "abc/ade", "c", nil }, { "abb/acd", "b", nil } }) do
   local b = from(case[1])
   grid.remove(b, case[2])
