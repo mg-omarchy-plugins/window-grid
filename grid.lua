@@ -303,6 +303,27 @@ function M.format(settings)
     tostring(settings.enabled), settings.columns, settings.rows, settings.padding)
 end
 
+-- Where windows are, as text: the size of the grid, then a line for each window.
+function M.format_places(places, columns, rows)
+  local lines = {}
+  for key, p in pairs(places) do
+    table.insert(lines, string.format("%s %d %d %d %d %d\n", key, p.ws, p.x, p.y, p.w, p.h))
+  end
+  table.sort(lines)
+  return string.format("%d %d\n", columns, rows) .. table.concat(lines)
+end
+
+-- Nothing when they were on a grid of another size.
+function M.parse_places(text, columns, rows)
+  local places = {}
+  local size, rest = tostring(text or ""):match("^(%d+ %d+)\n(.*)$")
+  if size ~= columns .. " " .. rows then return places end
+  for key, ws, x, y, w, h in rest:gmatch("(%S+) (%-?%d+) (%d+) (%d+) (%d+) (%d+)\n") do
+    places[key] = { ws = tonumber(ws), x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+  end
+  return places
+end
+
 -- ----------------------------------------------------------------- Hyprland
 
 local NAME = "grid"
@@ -311,9 +332,16 @@ local OVERFLOW = "mg-grid-overflow"
 
 local settings
 local original
--- Where each window is: { ws, x, y, w, h }. It starts empty on every config
--- load, and is then read back from where the windows are.
+-- Where each window is: { ws, x, y, w, h }. A config load starts all of this
+-- anew, after Hyprland laid the windows out in its own way, so it is kept in a
+-- file for as long as this Hyprland runs. Without one it is read back from where
+-- the windows are.
 local places = {}
+local saved_places
+-- After a load the windows come back one at a time, and the first ones stretch
+-- over the rest. So the places from the file hold until all of them are back:
+-- by workspace, { places, seen }.
+local returning = {}
 local read_back = {}
 local cascade = 0
 -- The room each workspace has, without the bar and the outer padding.
@@ -345,6 +373,59 @@ local function save_settings()
   return true
 end
 
+local function places_path()
+  local runtime, instance = os.getenv("XDG_RUNTIME_DIR"), os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
+  return runtime and instance and runtime .. "/hypr/" .. instance .. "/mg-window-grid"
+end
+
+local function load_places()
+  local path = places_path()
+  local file = path and io.open(path, "r")
+  if not file then return {} end
+  local text = file:read("*a")
+  file:close()
+  return M.parse_places(text, settings.columns, settings.rows)
+end
+
+local function await_return()
+  returning = {}
+  for key, place in pairs(places) do
+    returning[place.ws] = returning[place.ws] or { places = {}, seen = 0 }
+    returning[place.ws].places[key] = place
+  end
+end
+
+-- Where the windows of a workspace were: from before the load while they are
+-- still coming back, which ends with the last, a new one, or one that left.
+local function places_for(ws, targets)
+  local back = returning[ws]
+  if not back then return places end
+  local missing = 0
+  for _ in pairs(back.places) do missing = missing + 1 end
+  for _, target in ipairs(targets) do
+    if not back.places[target.window.address] then
+      returning[ws] = nil
+      return places
+    end
+    missing = missing - 1
+  end
+  if missing <= 0 or #targets < back.seen then returning[ws] = nil end
+  if #targets < back.seen then return places end
+  back.seen = #targets
+  return back.places
+end
+
+local function save_places()
+  local text = M.format_places(places, settings.columns, settings.rows)
+  if text == saved_places then return end
+  local path = places_path()
+  local file = path and io.open(path, "w")
+  if not file then return end
+  file:write(text)
+  file:close()
+  saved_places = text
+end
+
 -- A comfortable size in the middle, a step on from the last one.
 local function middle(area)
   local w, h = math.min(1100, math.floor(area.w * 0.64)), math.min(760, math.floor(area.h * 0.68))
@@ -371,6 +452,7 @@ local function remember(board, ws)
     local r = board.rects[key]
     places[key] = { ws = ws, x = r.x, y = r.y, w = r.w, h = r.h }
   end
+  save_places()
 end
 
 -- The window that was focused last, of those already on the board. A new one may
@@ -408,9 +490,10 @@ local function recalculate(ctx)
   end
 
   local new, known = {}, false
+  local from = places_for(ws, targets)
   for _, target in ipairs(targets) do
     local key = target.window.address
-    local place = places[key]
+    local place = from[key]
     if place and (place.ws == ws or renumbered) and M.put(board, key, place) then known = true
     else table.insert(new, target) end
   end
@@ -492,6 +575,7 @@ local function act(change, otherwise)
     if not window or not workspace then return end
     if window.floating or workspace.tiled_layout ~= LAYOUT then return otherwise and hl.dispatch(otherwise(window)) end
     if (window.fullscreen or 0) ~= 0 then return end
+    returning[workspace.id] = nil
     local board = board_of(workspace.id)
     local key = key_of(window, board)
     local next = key and change(board, key)
@@ -526,7 +610,8 @@ function M.set(columns, rows, padding)
     padding = clamp(padding, 0, M.MAX_PADDING, settings.padding),
   }
   save_settings()
-  places, read_back, cascade = {}, {}, 0
+  places, returning, read_back, cascade = {}, {}, {}, 0
+  save_places()
   apply()
   refresh()
   return_extra()
@@ -535,7 +620,8 @@ end
 function M.off()
   settings.enabled = false
   save_settings()
-  places, read_back = {}, {}
+  places, returning, read_back = {}, {}, {}
+  save_places()
   hl.config({ general = { layout = original.layout, gaps_in = original.gaps_in, gaps_out = original.gaps_out } })
   return_extra()
 end
@@ -565,13 +651,23 @@ function M.setup(options)
   end
 
   settings = load_settings()
+  if settings.enabled then
+    places = load_places()
+    await_return()
+  end
   original = { layout = hl.get_config("general.layout"), gaps_in = gap("general.gaps_in"), gaps_out = gap("general.gaps_out") }
   hl.layout.register(NAME, {
     recalculate = recalculate,
     layout_msg = function() return true end,
   })
   apply()
-  hl.on("window.destroy", function(window) if window then places[window.address] = nil end end)
+  hl.on("window.destroy", function(window)
+    if not window or not places[window.address] then return end
+    local back = returning[places[window.address].ws]
+    if back then back.places[window.address] = nil end
+    places[window.address] = nil
+    save_places()
+  end)
 
   local selector, float = key("selector", "SUPER + T"), key("float", "SUPER + ALT + T")
   if selector then o.rebind(selector, "Window grid", { panel = "mg.window-grid" }) end

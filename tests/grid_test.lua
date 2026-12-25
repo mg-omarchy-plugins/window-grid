@@ -105,6 +105,14 @@ end
 
 local settings = grid.parse("enabled=true\ncolumns=99\nrows=x\npadding=-3")
 is("settings", grid.format(settings), "enabled=true\ncolumns=40\nrows=2\npadding=10\n")
+local kept = { ["0x55ab"] = { ws = 11, x = 0, y = 4, w = 6, h = 4 }, ["0x66cd"] = { ws = -98, x = 6, y = 0, w = 6, h = 8 } }
+local text = grid.format_places(kept, 12, 8)
+local back = grid.parse_places(text, 12, 8)
+is("places: the same again", grid.format_places(back, 12, 8), text)
+is("places: one of them", back["0x55ab"].ws .. "," .. back["0x55ab"].x .. "," .. back["0x55ab"].y .. "," .. back["0x55ab"].w .. "," .. back["0x55ab"].h, "11,0,4,6,4")
+is("places: a hidden workspace", back["0x66cd"].ws, -98)
+is("places: of another grid", next(grid.parse_places(text, 6, 8)), nil)
+is("places: none or nonsense", next(grid.parse_places(nil, 12, 8)) or next(grid.parse_places("12 8\nrubbish 1 2\n", 12, 8)), nil)
 is("no settings", grid.format(grid.parse(nil)), "enabled=false\ncolumns=3\nrows=2\npadding=10\n")
 
 -- However windows come, go and grow, none overlap and none leave a gap.
