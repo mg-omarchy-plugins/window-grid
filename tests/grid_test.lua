@@ -115,15 +115,56 @@ is("places: of another grid", next(grid.parse_places(text, 6, 8)), nil)
 is("places: none or nonsense", next(grid.parse_places(nil, 12, 8)) or next(grid.parse_places("12 8\nrubbish 1 2\n", 12, 8)), nil)
 is("no settings", grid.format(grid.parse(nil)), "enabled=false\ncolumns=3\nrows=2\npadding=10\n")
 
+-- A drop halves the window under the pointer, on the side it is closest to.
+local two = from("aabbbb/aabbbb/aabbbb/aabbbb")
+for _, case in ipairs({
+  { 4, 3.9, "aabbbb/aabbbb/aacccc/aacccc" }, { 4, 0.1, "aacccc/aacccc/aabbbb/aabbbb" },
+  { 2.1, 2, "aaccbb/aaccbb/aaccbb/aaccbb" }, { 5.9, 2, "aabbcc/aabbcc/aabbcc/aabbcc" },
+  { 99, 2, "aabbcc/aabbcc/aabbcc/aabbcc" }, { 0.2, -5, "ccbbbb/ccbbbb/aabbbb/aabbbb" },
+}) do
+  local landed = grid.land(two, "c", grid.spot(two, case[1], case[2]))
+  is("drop at " .. case[1] .. "," .. case[2], landed and draw(landed), case[3])
+end
+is("the board it lands on stays as it was", draw(two), "aabbbb/aabbbb/aabbbb/aabbbb")
+local flat = from("aabb")
+is("too flat for that side", draw(grid.land(flat, "c", grid.spot(flat, 0.9, 0.99))), "cabb")
+is("no room", grid.land(from("ab"), "c", grid.spot(from("ab"), 0.5, 0.5)), nil)
+is("alone", draw(grid.land(grid.board(2, 2), "c", nil)), "cc/cc")
+
+-- Arrows walk over the same spots, from where the window is.
+local three = from("oocccc/oocccc/oocccc/oocccc")
+three = grid.land(three, "w", grid.spot(three, 5.9, 2))
+local rest = grid.without(three, "w")
+is("without it", draw(rest), "oocccc/oocccc/oocccc/oocccc")
+local spot = grid.spot(rest, 5, 2)
+for _, case in ipairs({
+  { "d", "oocccc/oocccc/oowwww/oowwww" }, { "l", "oowwcc/oowwcc/oowwcc/oowwcc" }, { "l", "owcccc/owcccc/owcccc/owcccc" },
+  { "u", "wwcccc/wwcccc/oocccc/oocccc" }, { "r", "owcccc/owcccc/owcccc/owcccc" }, { "r", "oowwcc/oowwcc/oowwcc/oowwcc" },
+  { "r", "ooccww/ooccww/ooccww/ooccww" }, { "r", nil },
+}) do
+  spot = grid.step(rest, "w", spot, case[1])
+  is("arrow " .. case[1], spot and draw(grid.land(rest, "w", spot)) or nil, case[2])
+end
+is("same", grid.same(three, grid.copy(three)), true)
+is("not the same", grid.same(three, rest), false)
+
 -- However windows come, go and grow, none overlap and none leave a gap.
 math.randomseed(7)
 for _ = 1, 300 do
   local cols, rows = math.random(1, 14), math.random(1, 10)
   local b, n = grid.board(cols, rows, math.random(math.min(3, cols)), math.random(math.min(3, rows))), 0
   for _ = 1, 60 do
-    local action, key = math.random(5), b.order[math.random(math.max(1, #b.order))]
+    local action, key = math.random(7), b.order[math.random(math.max(1, #b.order))]
     if action <= 2 or not key then n = n + 1 grid.insert(b, n, 1.5)
     elseif action == 3 then grid.remove(b, key) grid.fill(b)
+    elseif action == 6 then
+      n = n + 1
+      b = grid.land(b, n, grid.spot(b, math.random() * cols, math.random() * rows)) or b
+    elseif action == 7 then
+      local rest, r = grid.without(b, key), b.rects[key]
+      local at = grid.spot(rest, r.x + r.w / 2, r.y + r.h / 2)
+      for _ = 1, 4 do at = at and grid.step(rest, key, at, ("lrud"):sub(math.random(4)):sub(1, 1)) or at end
+      b = at and grid.land(rest, key, at) or b
     elseif action == 4 then b = grid.resize(b, key, ("lrud"):sub(math.random(4)):sub(1, 1)) or b
     else b = grid.swap(b, key, ("lrud"):sub(math.random(4)):sub(1, 1)) or b end
     local cells = 0

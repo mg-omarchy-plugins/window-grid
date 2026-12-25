@@ -42,6 +42,8 @@ function M.copy(board)
   return next
 end
 
+local OPPOSITE = { l = "r", r = "l", u = "d", d = "u" }
+
 local function overlap(a, b)
   return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h
 end
@@ -121,16 +123,24 @@ local function close_gap(board, gap)
   return false
 end
 
+-- The first gap, as wide and then as high as it goes.
+local function first_gap(board)
+  local gap = first_free(board)
+  if not gap then return nil end
+  for _, size in ipairs({ "w", "h" }) do
+    gap[size] = gap[size] + 1
+    while is_free(board, gap) do gap[size] = gap[size] + 1 end
+    gap[size] = gap[size] - 1
+  end
+  return gap
+end
+
 -- Stretches windows over the cells nobody has.
 function M.fill(board)
   if #board.order == 0 then return end
   while true do
-    local gap = first_free(board)
+    local gap = first_gap(board)
     if not gap then return end
-    local wider = { x = gap.x, y = gap.y, w = gap.w + 1, h = gap.h }
-    while is_free(board, wider) do gap.w = wider.w wider.w = wider.w + 1 end
-    local taller = { x = gap.x, y = gap.y, w = gap.w, h = gap.h + 1 }
-    while is_free(board, taller) do gap.h = taller.h taller.h = taller.h + 1 end
 
     if not close_gap(board, gap) then
       local grew = false
@@ -148,21 +158,33 @@ function M.fill(board)
   end
 end
 
+local function splits(board, r, a) return r[a.size] >= 2 * board[a.least] end
+
+-- Takes half of a rect, on one side, and gives that half.
+local function halve(from, side)
+  local direction = DIRECTIONS[side]
+  local a = direction.axis
+  local r = { x = from.x, y = from.y, w = from.w, h = from.h }
+  r[a.size] = math.floor(from[a.size] / 2)
+  from[a.size] = from[a.size] - r[a.size]
+  if direction.step > 0 then r[a.at] = from[a.at] + from[a.size] else from[a.at] = from[a.at] + r[a.size] end
+  return r
+end
+
 -- Finds room for a window: a gap, or else half of the one it opens beside, cut
 -- across its longer side. With none, or one too small to share, it is half of
 -- the largest. The aspect is a cell's width over its height. False when every
 -- window is as small as they get.
 function M.insert(board, key, aspect, beside)
   if #board.order == 0 then return M.put(board, key, { x = 0, y = 0, w = board.cols, h = board.rows }) end
-  local gap = first_free(board)
-  if gap then
+  local gap = first_gap(board)
+  if gap and gap.w >= board.least_w and gap.h >= board.least_h then
     M.put(board, key, gap)
     M.fill(board)
     return true
   end
 
-  local function splits(r, a) return r[a.size] >= 2 * board[a.least] end
-  local function shares(r) return splits(r, AXES.x) or splits(r, AXES.y) end
+  local function shares(r) return splits(board, r, AXES.x) or splits(board, r, AXES.y) end
   local from = beside and board.rects[beside]
   if not from or not shares(from) then
     from = nil
@@ -173,12 +195,79 @@ function M.insert(board, key, aspect, beside)
   end
   if not from then return false end
 
-  local a = (not splits(from, AXES.y) or (splits(from, AXES.x) and from.w * (aspect or 1) >= from.h)) and AXES.x or AXES.y
-  local r = { x = from.x, y = from.y, w = from.w, h = from.h }
-  r[a.size] = math.floor(from[a.size] / 2)
-  from[a.size] = from[a.size] - r[a.size]
-  r[a.at] = from[a.at] + from[a.size]
-  return M.put(board, key, r)
+  local wide = not splits(board, from, AXES.y) or (splits(board, from, AXES.x) and from.w * (aspect or 1) >= from.h)
+  return M.put(board, key, halve(from, wide and "r" or "d"))
+end
+
+-- A spot is half of a window: the one beside it, and the side to take. The other
+-- side is for windows too small to split that way. This is the spot at a point,
+-- in cells: the side of the window there that the point is closest to.
+function M.spot(board, x, y)
+  x, y = math.max(0, math.min(board.cols - 0.001, x)), math.max(0, math.min(board.rows - 0.001, y))
+  for _, key in ipairs(board.order) do
+    local r = board.rects[key]
+    if x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h then
+      local across, down = (x - r.x) / r.w, (y - r.y) / r.h
+      local side_x, side_y = across < 0.5 and "l" or "r", down < 0.5 and "u" or "d"
+      if math.min(across, 1 - across) < math.min(down, 1 - down) then return { beside = key, side = side_x, other = side_y } end
+      return { beside = key, side = side_y, other = side_x }
+    end
+  end
+end
+
+-- Puts a window on a spot, on a new board. Nil when there is no room, or else
+-- also the side it took.
+function M.land(board, key, spot)
+  local next = M.copy(board)
+  if #next.order == 0 then
+    M.put(next, key, { x = 0, y = 0, w = next.cols, h = next.rows })
+    return next
+  end
+  local from = spot and next.rects[spot.beside]
+  if not from or next.rects[key] then return nil end
+  for _, side in ipairs({ spot.side, spot.other }) do
+    if splits(next, from, DIRECTIONS[side].axis) then
+      M.put(next, key, halve(from, side))
+      return next, side
+    end
+  end
+end
+
+-- The board without a window, for finding it another spot.
+function M.without(board, key)
+  local next = M.copy(board)
+  M.remove(next, key)
+  M.fill(next)
+  return next
+end
+
+-- The spot an arrow leads to: the other side of the same window first, then the
+-- near side of the next one. Nil at the edge of the screen.
+function M.step(board, key, spot, name)
+  local axis = DIRECTIONS[name].axis
+  local landed, side = M.land(board, key, spot)
+  if not landed or not side then return nil end
+  local from = board.rects[spot.beside]
+  local across = axis == AXES.x and "u" or "l"
+  if side ~= name and splits(board, from, axis) then return { beside = spot.beside, side = name, other = side } end
+  local seen = { [spot.beside] = true }
+  local other = M.neighbor(landed, key, name)
+  if other == spot.beside then other = M.neighbor(board, other, name) end
+  while other and not seen[other] do
+    local next = { beside = other, side = OPPOSITE[name], other = across }
+    if M.land(board, key, next) then return next end
+    seen[other] = true
+    other = M.neighbor(board, other, name)
+  end
+end
+
+function M.same(a, b)
+  if #a.order ~= #b.order then return false end
+  for key, r in pairs(a.rects) do
+    local o = b.rects[key]
+    if not o or o.x ~= r.x or o.y ~= r.y or o.w ~= r.w or o.h ~= r.h then return false end
+  end
+  return true
 end
 
 -- Moves the line a window ends (or starts) at by one cell, with all that
@@ -346,6 +435,13 @@ local read_back = {}
 local cascade = 0
 -- The room each workspace has, without the bar and the outer padding.
 local areas = {}
+-- Windows off the grid for now, floating or being dragged, with the places on
+-- their workspace from before they left.
+local away = {}
+-- The window that was picked up last, for as long as it may be dragged.
+local held
+-- A move with the arrows that is still going on.
+local session
 local LEAST_WIDTH, LEAST_HEIGHT = 120, 80
 
 local function new_board(ws)
@@ -466,6 +562,60 @@ local function last_focused(board, targets)
   return last
 end
 
+-- Keeps the places from before a window left, for when it is put right back.
+local function note_away(ws, targets)
+  local here, before = {}, {}
+  for _, target in ipairs(targets) do
+    here[target.window.address] = true
+    away[target.window.address] = nil
+  end
+  for key, place in pairs(places) do
+    if place.ws == ws and not away[key] then before[key] = place end
+  end
+  for key in pairs(before) do
+    if not here[key] then away[key] = before end
+  end
+end
+
+-- The spot under the pointer, on a board that fills an area.
+local function spot_at(board, area, cursor)
+  return M.spot(board, (cursor.x - area.x) / area.w * board.cols, (cursor.y - area.y) / area.h * board.rows)
+end
+
+local PUT_BACK = 12
+
+local function moved(cursor)
+  return math.abs(cursor.x - held.from.x) >= PUT_BACK or math.abs(cursor.y - held.from.y) >= PUT_BACK
+end
+
+-- The window that is let go of over this workspace, if one is, and the spot it
+-- goes to. When it was hardly moved, everything goes back to where it was.
+local function drop(ws, targets, board, area)
+  if not held then return end
+  local others = M.copy(board)
+  local found
+  for _, target in ipairs(targets) do
+    local key = target.window.address
+    if key == held.key then found = true
+    elseif places[key] and places[key].ws == ws then M.put(others, key, places[key]) end
+  end
+  local cursor = found and hl.get_cursor_pos()
+  if not cursor then return end
+  if moved(cursor) then
+    M.fill(others)
+    return held.key, spot_at(others, area, cursor)
+  end
+  local before = held.before
+  if not before or not before[held.key] or before[held.key].ws ~= ws then return end
+  local count = 0
+  for _ in pairs(before) do count = count + 1 end
+  if count ~= #targets then return end
+  for _, target in ipairs(targets) do
+    if not before[target.window.address] then return end
+  end
+  return held.key, nil, before
+end
+
 local function recalculate(ctx)
   local targets = {}
   for _, target in ipairs(ctx.targets) do
@@ -475,14 +625,16 @@ local function recalculate(ctx)
 
   local area = ctx.area
   local ws = targets[1].window.workspace and targets[1].window.workspace.id or 0
-  areas[ws] = { w = area.w, h = area.h }
+  areas[ws] = { x = area.x, y = area.y, w = area.w, h = area.h }
   local board = new_board(ws)
+  note_away(ws, targets)
+  local dropped, spot, back = drop(ws, targets, board, area)
 
   -- A workspace can be given another number, which moves all of its windows.
   -- One that comes from elsewhere on its own is new here.
   local moved_from, renumbered = nil, true
   for _, target in ipairs(targets) do
-    local place = places[target.window.address]
+    local place = target.window.address ~= dropped and places[target.window.address]
     if place then
       if place.ws == ws or (moved_from and place.ws ~= moved_from) then renumbered = false end
       moved_from = moved_from or place.ws
@@ -490,11 +642,11 @@ local function recalculate(ctx)
   end
 
   local new, known = {}, false
-  local from = places_for(ws, targets)
+  local from = back or places_for(ws, targets)
   for _, target in ipairs(targets) do
     local key = target.window.address
     local place = from[key]
-    if place and (place.ws == ws or renumbered) and M.put(board, key, place) then known = true
+    if place and (key ~= dropped or back) and (place.ws == ws or renumbered) and M.put(board, key, place) then known = true
     else table.insert(new, target) end
   end
 
@@ -516,7 +668,9 @@ local function recalculate(ctx)
   local extra = {}
   local beside = last_focused(board, targets)
   for _, target in ipairs(new) do
-    local found = M.insert(board, target.window.address, aspect, beside)
+    local landed = target.window.address == dropped and spot and M.land(board, dropped, spot)
+    if landed then board = landed end
+    local found = landed or M.insert(board, target.window.address, aspect, beside)
     -- More at once go where there is most room.
     beside = nil
     if not found then
@@ -549,6 +703,74 @@ local function board_of(ws)
     end
   end
   return board
+end
+
+-- The shell draws the highlight (Landing.qml). It is told only of changes.
+local shown = "hide"
+local function show(text)
+  if text == shown then return end
+  shown = text
+  hl.dispatch(hl.dsp.event("mg.window-grid " .. text))
+end
+
+-- Where a window on a board shows, inside its padding.
+local function highlight(board, key, ws, monitor)
+  local area, r = areas[ws], board and board.rects[key]
+  if not r or not area or not monitor then return show("hide") end
+  local box, half = M.box(board, r, area), math.floor(settings.padding / 2)
+  local left, top = r.x > 0 and half or 0, r.y > 0 and half or 0
+  local right, bottom = r.x + r.w < board.cols and half or 0, r.y + r.h < board.rows and half or 0
+  show(string.format("%s %d %d %d %d", monitor.name, box.x + left - monitor.x, box.y + top - monitor.y,
+    box.w - left - right, box.h - top - bottom))
+end
+
+-- Hyprland tells when a window starts to float, but not that it is being
+-- dragged. One that is moves along with the pointer. The wait for that ends too.
+local follower
+local floating_by_key
+local LONG_STILL, LONG_APART = 1200, 12
+local function let_go()
+  held = nil
+  if follower then follower:set_enabled(false) end
+  show("hide")
+end
+
+local function follow()
+  local window = held and hl.get_window("address:" .. held.key)
+  local cursor = hl.get_cursor_pos()
+  if not window or not window.floating or not cursor then return let_go() end
+  local last = held.last
+  held.last = { x = cursor.x, y = cursor.y, wx = window.at.x, wy = window.at.y }
+  if last and math.abs(cursor.x - last.x) + math.abs(cursor.y - last.y) >= 2 then
+    if math.abs(window.at.x - last.wx - cursor.x + last.x) <= 3 and math.abs(window.at.y - last.wy - cursor.y + last.y) <= 3 then
+      held.dragged, held.apart = true, 0
+    else
+      held.apart = held.apart + 1
+      if held.apart > LONG_APART then return let_go() end
+    end
+  end
+  if not held.dragged then
+    held.ticks = held.ticks + 1
+    if held.ticks > LONG_STILL then let_go() end
+    return
+  end
+  local workspace = window.workspace
+  if not workspace or workspace.tiled_layout ~= LAYOUT or not areas[workspace.id] or not moved(cursor) then return show("hide") end
+  local board = board_of(workspace.id)
+  M.fill(board)
+  highlight(M.land(board, held.key, spot_at(board, areas[workspace.id], cursor)), held.key, workspace.id, window.monitor)
+end
+
+local function picked_up(window, changes)
+  if not window or not changes or changes.float == nil then return end
+  if held and held.key == window.address then let_go() end
+  local cursor = hl.get_cursor_pos()
+  local by_key = floating_by_key == window.address
+  floating_by_key = nil
+  if not changes.float or by_key or not places[window.address] or not cursor then return end
+  held = { key = window.address, before = away[window.address], from = { x = cursor.x, y = cursor.y }, ticks = 0, apart = 0 }
+  follower = follower or hl.timer(follow, { type = "repeat", timeout = 25 })
+  follower:set_enabled(true)
 end
 
 -- A group is one window to the layout, known by any one of its members.
@@ -586,6 +808,64 @@ local function act(change, otherwise)
   end
 end
 
+local HELD_KEYS = {
+  SUPER = { "Super_L", "Super_R" }, CTRL = { "Control_L", "Control_R" },
+  SHIFT = { "Shift_L", "Shift_R" }, ALT = { "Alt_L", "Alt_R", "Meta_L", "Meta_R" },
+}
+
+-- The keys of a move are let go of, or it is taken back.
+local function finish(undo)
+  local ended = session
+  if not ended then return end
+  session = nil
+  -- Not from inside one of them.
+  hl.timer(function() for _, bind in ipairs(ended.binds) do bind:remove() end end, { type = "oneshot", timeout = 1 })
+  if undo and M.same(board_of(ended.ws), ended.board) then
+    remember(ended.start, ended.ws)
+    refresh()
+  end
+end
+
+-- With the arrows a window goes to the same spots as with the mouse, right away.
+-- Until the keys are let go of it can be taken back.
+local function land(mods, name, otherwise)
+  local function leave()
+    finish()
+    hl.dispatch(otherwise)
+  end
+  local window = hl.get_active_window()
+  local workspace = window and window.workspace
+  if not workspace then return end
+  if window.floating or workspace.tiled_layout ~= LAYOUT or not areas[workspace.id] then return leave() end
+  if (window.fullscreen or 0) ~= 0 then return end
+  returning[workspace.id] = nil
+  local board = board_of(workspace.id)
+  local key = key_of(window, board)
+  if not key then return end
+
+  if not session or session.key ~= key or session.ws ~= workspace.id or not M.same(board, session.board) then
+    finish()
+    local r = board.rects[key]
+    local rest = M.without(board, key)
+    session = { key = key, ws = workspace.id, start = board, rest = rest, board = board, binds = {},
+      spot = M.spot(rest, r.x + r.w / 2, r.y + r.h / 2) }
+    for mod in mods:gmatch("%a+") do
+      for _, held_key in ipairs(HELD_KEYS[mod:upper()] or {}) do
+        table.insert(session.binds, hl.bind(held_key, function() finish() end,
+          { release = true, ignore_mods = true, non_consuming = true, transparent = true }))
+      end
+    end
+    table.insert(session.binds, hl.bind(mods .. " + Escape", function() finish(true) end))
+  end
+
+  local spot = session.spot and M.step(session.rest, key, session.spot, name)
+  if not spot then return leave() end
+  session.spot = spot
+  session.board = M.land(session.rest, key, spot)
+  remember(session.board, workspace.id)
+  refresh()
+end
+
 local function apply()
   if settings.enabled then
     hl.config({ general = { layout = LAYOUT, gaps_in = math.floor(settings.padding / 2), gaps_out = settings.padding } })
@@ -610,7 +890,7 @@ function M.set(columns, rows, padding)
     padding = clamp(padding, 0, M.MAX_PADDING, settings.padding),
   }
   save_settings()
-  places, returning, read_back, cascade = {}, {}, {}, 0
+  places, returning, read_back, away, cascade = {}, {}, {}, {}, 0
   save_places()
   apply()
   refresh()
@@ -620,7 +900,7 @@ end
 function M.off()
   settings.enabled = false
   save_settings()
-  places, returning, read_back = {}, {}, {}
+  places, returning, read_back, away = {}, {}, {}, {}
   save_places()
   hl.config({ general = { layout = original.layout, gaps_in = original.gaps_in, gaps_out = original.gaps_out } })
   return_extra()
@@ -630,6 +910,21 @@ local function gap(key)
   local value = hl.get_config(key)
   if type(value) ~= "table" then return value end
   return { top = value.top, right = value.right, bottom = value.bottom, left = value.left }
+end
+
+-- Hyprland only unbinds keys that are written in the same order.
+local function unbind_any_order(mods, key)
+  local names = {}
+  for name in mods:gmatch("%a+") do table.insert(names, name) end
+  local function go(chosen, left)
+    if #left == 0 then return hl.unbind(chosen .. key) end
+    for i, name in ipairs(left) do
+      local rest = { table.unpack(left) }
+      table.remove(rest, i)
+      go(chosen .. name .. " + ", rest)
+    end
+  end
+  go("", names)
 end
 
 local ARROWS = { l = { "LEFT", "left" }, r = { "RIGHT", "right" }, u = { "UP", "up" }, d = { "DOWN", "down" } }
@@ -646,7 +941,8 @@ function M.setup(options)
   local function arrows(mods, description, dispatcher)
     if not mods then return end
     for name, arrow in pairs(ARROWS) do
-      o.rebind(mods .. " + " .. arrow[1], description .. " " .. arrow[2], dispatcher(name), { repeating = true })
+      unbind_any_order(mods, arrow[1])
+      o.bind(mods .. " + " .. arrow[1], description .. " " .. arrow[2], dispatcher(name), { repeating = true })
     end
   end
 
@@ -666,12 +962,19 @@ function M.setup(options)
     local back = returning[places[window.address].ws]
     if back then back.places[window.address] = nil end
     places[window.address] = nil
+    away[window.address] = nil
     save_places()
   end)
+  hl.on("window.update_state", picked_up)
 
   local selector, float = key("selector", "SUPER + T"), key("float", "SUPER + ALT + T")
   if selector then o.rebind(selector, "Window grid", { panel = "mg.window-grid" }) end
-  if float then o.rebind(float, "Toggle window floating/tiling", hl.dsp.window.float({ action = "toggle" })) end
+  if float then o.rebind(float, "Toggle window floating/tiling", function()
+    local window = hl.get_active_window()
+    -- Its event comes a little later.
+    floating_by_key = window and window.address
+    hl.dispatch(hl.dsp.window.float({ action = "toggle" }))
+  end) end
 
   arrows(key("focus", false), "Focus window", function(name) return hl.dsp.focus({ direction = name }) end)
 
@@ -692,6 +995,13 @@ function M.setup(options)
       local x, y = shift(name, NUDGE)
       return hl.dsp.window.resize({ x = x, y = y, relative = true })
     end)
+  end)
+
+  local place = key("place", "SUPER + CTRL + SHIFT")
+  arrows(place, "Place window", function(name)
+    local monitors = o.workspaces and o.workspaces.move_window_to_monitor
+    local otherwise = monitors and monitors(name) or hl.dsp.window.move({ monitor = name })
+    return function() land(place, name, otherwise) end
   end)
 
   _G.mg_window_grid = M

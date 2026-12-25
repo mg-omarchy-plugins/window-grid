@@ -2,13 +2,15 @@
   "schemaVersion": 1,
   "id": "mg.window-grid",
   "name": "Window grid",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "mg",
-  "description": "Tiles windows on a grid you pick, and moves and resizes them by cells",
+  "description": "Tiles windows on a grid you pick, and moves and resizes them by cells or by dragging",
   "kinds": [
-    "overlay"
+    "overlay",
+    "service"
   ],
   "entryPoints": {
-    "overlay": "Selector.qml"
+    "overlay": "Selector.qml",
+    "service": "Landing.qml"
   }
 }
