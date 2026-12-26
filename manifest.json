@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "mg.window-grid",
   "name": "Window grid",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "mg",
-  "description": "Tiles windows on a grid you pick, and moves and resizes them by cells or by dragging",
+  "description": "Tiles windows on a grid you pick, and moves and resizes them by cells or by dragging. Keeps them in the middle of super wide screens",
   "kinds": [
     "overlay",
     "service"
