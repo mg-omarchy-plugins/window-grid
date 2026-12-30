@@ -15,6 +15,8 @@ local bar_height
 local active, cursor, shown
 -- Whether a press of the mouse button is seen. A drag by a title bar is not.
 local button_known, pressed = true, false
+-- How often a timer was turned on or off.
+local switches = 0
 
 os.getenv = function(name)
   return ({ HOME = "/test", XDG_CONFIG_HOME = "/test", XDG_RUNTIME_DIR = "/test", HYPRLAND_INSTANCE_SIGNATURE = "one" })[name]
@@ -101,7 +103,10 @@ local function fresh()
     end,
     timer = function(callback, options)
       local timer = { callback = callback, enabled = true, timeout = options.timeout, kind = options.type }
-      function timer:set_enabled(on) self.enabled = on end
+      function timer:set_enabled(on)
+        self.enabled = on
+        switches = switches + 1
+      end
       function timer:set_timeout(timeout) self.timeout = timeout end
       timers[#timers + 1] = timer
       return timer
@@ -534,6 +539,63 @@ is("the one that is left goes back", box("b"), "610,46 190x590")
 -- A key of one's own, and none.
 start(nil, { place = false })
 is("no split keys", bound("SUPER + CTRL + SHIFT + RIGHT"), false)
+
+-- Dragged to another screen: not touched on the way, and its size kept.
+start()
+w = open("a", 610, 46, 590, 390)
+focus("a")
+watch() watch()
+drag("a", 300, 0)
+w.monitor, w.workspace = LAPTOP, spaces[11]
+count = placed("a")
+fire("window.move_to_workspace", w, spaces[11])
+is("not placed while it is held", placed("a"), count)
+drag("a", 400, 100)
+is("shows its size on the other screen", shown, "mg.window-grid LAPTOP 77 146 590 390")
+release()
+is("keeps its size on the other screen", box("a"), "1287,146 590x390")
+
+-- A key that was given wins over the usual key of another.
+start(nil, { focus = "SUPER + ALT" })
+is("the given keys are focus", type(binds["SUPER + ALT + RIGHT"]), "table")
+start(nil, { focus = "ALT + SUPER" })
+is("in any order", bound("SUPER + ALT + RIGHT"), false)
+is("and bound as given", type(binds["ALT + SUPER + RIGHT"]), "table")
+
+-- A workspace that cannot be told moves no window.
+start()
+w = open("a", 10, 46, 290, 190)
+w.at = { x = 333, y = 222 }
+count = placed("a")
+fire("workspace.move_to_monitor", nil)
+fire("workspace.move_to_monitor", {})
+is("nothing moves", placed("a"), count)
+
+-- The timers are only turned on and off when that changes.
+start()
+open("a", 10, 46, 290, 190)
+watch()
+local before = switches
+for _ = 1, 5 do watch() end
+is("no window in focus", switches, before)
+focus("a")
+for _ = 1, 5 do watch() end
+is("one in focus", switches, before)
+
+-- Something goes wrong while looking: said once, and then no more.
+start()
+open("a", 10, 46, 290, 190)
+focus("a")
+watch()
+hl.get_cursor_pos = function() error("broken") end
+is("the error shows", (pcall(watch)), false)
+is("and not again", (pcall(watch)), true)
+hl.get_cursor_pos = function() return cursor end
+mg_window_grid.set(12, 6, 10)
+watch() watch()
+drag("a", 100, 0)
+release()
+is("watching again after a new grid", box("a"), "110,46 290x190")
 
 print(passed .. " passed, " .. failed .. " failed")
 os.exit(failed == 0)

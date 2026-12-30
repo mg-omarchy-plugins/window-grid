@@ -27,6 +27,11 @@ is("moved keeps its size", at(grid.drop(g, was, { x = 170, y = 130, w = 290, h =
 is("moved past the end", at(grid.drop(g, was, { x = 1100, y = 580, w = 290, h = 190 })), "9,4 3x2")
 is("resized", at(grid.drop(g, was, { x = 10, y = 10, w = 420, h = 190 })), "0,0 4x2")
 
+-- Moved to another screen: the size it has, on the grid there.
+local laptop = grid.grid(12, 6, 10, { x = 1210, y = 36, w = 810, h = 610 })
+is("moved to another screen", at(grid.drop(laptop, { x = 610, y = 46, w = 590, h = 390 }, { x = 1300, y = 160, w = 590, h = 390 })), "1,1 9x4")
+is("too wide for the other screen", at(grid.drop(laptop, { x = 10, y = 46, w = 1190, h = 390 }, { x = 1300, y = 160, w = 1190, h = 390 })), "0,1 12x4")
+
 is("shift", at(grid.shift(g, { x = 8, y = 0, w = 3, h = 2 }, "r")), "9,0 3x2")
 is("shift at the edge", at(grid.shift(g, { x = 9, y = 0, w = 3, h = 2 }, "r")), "nil")
 is("shift up at the top", at(grid.shift(g, { x = 9, y = 0, w = 3, h = 2 }, "u")), "nil")

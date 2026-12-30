@@ -84,13 +84,18 @@ function M.cells(g, box)
 end
 
 -- Where a window lands that was let go of. One that was only moved keeps its
--- size in cells, so that it does not lose a cell to a line it came close to.
+-- size, so that it does not lose a cell to a line it came close to. The size
+-- is counted from its pixels and not from where it was, as it may have come
+-- from another screen, with another grid.
 local MOVED_ONLY = 2
 function M.drop(g, before, after)
   if math.abs(after.w - before.w) > MOVED_ONLY or math.abs(after.h - before.h) > MOVED_ONLY then return M.cells(g, after) end
-  local r = M.cells(g, before)
+  local r = {}
   for _, a in pairs(AXES) do
-    r[a.at] = math.max(0, math.min(g[a.max] - r[a.size], nearest_line(g, a, after[a.at] - g.half)))
+    local count = g[a.max]
+    local size = round((after[a.size] + 2 * g.half) * count / g[a.size])
+    r[a.size] = math.max(g[a.least], math.min(count, size))
+    r[a.at] = math.max(0, math.min(count - r[a.size], nearest_line(g, a, after[a.at] - g.half)))
   end
   return r
 end
@@ -453,11 +458,16 @@ local function snap(window)
   place(window, M.box(g, M.cells(g, box_of(window))))
 end
 
+-- The window that is looked at for a drag, and what is known of it (M.watch).
+local watched, state
+
 -- A window that has just become a grid window, or come to another screen, goes
 -- onto the lines, and off any window it would cover exactly. One that is on
--- its lines already stays, unless it has only just opened.
+-- its lines already stays, unless it has only just opened. One that is held is
+-- left to the hand that holds it: it lands when it is let go of.
 local function settle(window, opened)
   if not is_grid(window) then return end
+  if watched == window.address and state and state.held then return end
   local g, box = grid_of(window), box_of(window)
   local r = M.cells(g, box)
   if not opened and same(M.box(g, r), box) then return end
@@ -517,11 +527,16 @@ end
 -- held, for the highlight to keep up with it.
 local SLOW, FAST = 100, 25
 local slow, fast
-local watched, state
+-- Which of the two runs: "held", "idle" or "off". They are only turned on and
+-- off when that changes, and not from every look.
+local pacing
 
 local function pace(held)
-  if fast then fast:set_enabled(held and settings.enabled) end
-  if slow then slow:set_enabled(not held and settings.enabled) end
+  local wanted = not settings.enabled and "off" or held and "held" or "idle"
+  if wanted == pacing then return end
+  pacing = wanted
+  if fast then fast:set_enabled(wanted == "held") end
+  if slow then slow:set_enabled(wanted == "idle") end
 end
 
 local function forget()
@@ -554,9 +569,22 @@ local function look(elapsed)
   end
 end
 
+-- An error in a timer shows on the screen every time it goes off. So the first
+-- one stops the looking, and shows once. A new grid starts it again.
+local function look_safely(elapsed)
+  local ok, problem = pcall(look, elapsed)
+  if ok then return end
+  watched, state, pacing = nil, nil, "off"
+  if fast then fast:set_enabled(false) end
+  if slow then slow:set_enabled(false) end
+  pcall(show, "hide")
+  error("window grid stopped watching: " .. tostring(problem), 0)
+end
+
 local function start_watching()
-  slow = slow or hl.timer(function() look(SLOW) end, { type = "repeat", timeout = SLOW })
-  fast = fast or hl.timer(function() look(FAST) end, { type = "repeat", timeout = FAST })
+  slow = slow or hl.timer(function() look_safely(SLOW) end, { type = "repeat", timeout = SLOW })
+  fast = fast or hl.timer(function() look_safely(FAST) end, { type = "repeat", timeout = FAST })
+  pacing = nil
   forget()
 end
 
@@ -693,9 +721,20 @@ local SIZES = { l = { -NUDGE, 0 }, r = { NUDGE, 0 }, u = { 0, NUDGE }, d = { 0, 
 -- Omarchy has, unless it is given.
 function M.setup(options)
   options = options or {}
+  -- The same keys, in whatever order and case they are written.
+  local function keys_of(text)
+    local names = {}
+    for name in tostring(text):gmatch("[%w_]+") do names[#names + 1] = name:upper() end
+    table.sort(names)
+    return table.concat(names, "+")
+  end
+  -- A key that was given wins over the usual key of another, which then has none.
   local function key(name, usual)
-    if options[name] == nil then return usual end
-    return options[name]
+    if options[name] ~= nil then return options[name] end
+    for _, given in pairs(options) do
+      if type(given) == "string" and keys_of(given) == keys_of(usual) then return false end
+    end
+    return usual
   end
   local function arrows(mods, description, action)
     if not mods then return end
@@ -714,9 +753,12 @@ function M.setup(options)
   hl.on("window.fullscreen", function(window) later(window) end)
   hl.on("window.move_to_workspace", function(window) later(window) end)
   hl.on("workspace.move_to_monitor", function(workspace)
-    local id = workspace and workspace.id
+    -- Without a workspace to go by, no window is touched.
+    local kind = type(workspace)
+    local id = (kind == "table" or kind == "userdata") and workspace.id
+    if not id then return end
     for _, window in ipairs(hl.get_windows()) do
-      if not id or (window.workspace and window.workspace.id == id) then later(window) end
+      if window.workspace and window.workspace.id == id then later(window) end
     end
   end)
 
