@@ -217,6 +217,9 @@ local function release()
   watch()
 end
 
+local function press(keys) return binds[keys]() end
+local function bound(keys) return binds[keys] ~= nil end
+
 -- ---------------------------------------------------------------- the tests
 
 start()
@@ -389,6 +392,68 @@ watch() watch()
 drag("a", 60, 0)
 release()
 is("off again leaves it", box("a"), "370,146 290x190")
+
+-- The keys.
+start()
+open("a", 10, 46, 290, 190)
+open("b", 510, 46, 390, 590)
+focus("a")
+press("SUPER + CTRL + RIGHT")
+is("moves a cell", box("a"), "110,46 290x190")
+press("SUPER + CTRL + UP")
+is("stays at the edge", box("a"), "110,46 290x190")
+press("SUPER + SHIFT + UP")
+is("up grows a cell", box("a"), "110,46 290x290")
+press("SUPER + SHIFT + LEFT")
+is("left shrinks a cell", box("a"), "110,46 190x290")
+press("SUPER + SHIFT + RIGHT")
+is("right grows a cell", box("a"), "110,46 290x290")
+press("SUPER + SHIFT + DOWN")
+is("down shrinks a cell", box("a"), "110,46 290x190")
+press("SUPER + SHIFT + LEFT")
+press("SUPER + SHIFT + UP")
+press("SUPER + ALT + RIGHT")
+is("swapped", box("a") .. " " .. box("b"), "510,46 390x590 110,46 190x290")
+press("SUPER + ALT + RIGHT")
+is("nothing further that way", box("a"), "510,46 390x590")
+press("SUPER + SHIFT + RETURN")
+is("fills what is free", box("a"), "310,46 890x590")
+is("nothing else was asked of Hyprland", #sent, 0)
+
+-- Off the grid, each key does what it did.
+open("dialog", 333, 222, 301, 177, { tags = {} })
+focus("dialog")
+press("SUPER + CTRL + RIGHT") press("SUPER + SHIFT + RIGHT") press("SUPER + ALT + RIGHT") press("SUPER + SHIFT + RETURN")
+is("a dialog", table.concat(sent, ", "), "move 80 0, resize 80 0, group r, exec omarchy-launch-browser")
+sent = {}
+press("SUPER + SHIFT + UP") press("SUPER + SHIFT + DOWN") press("SUPER + SHIFT + LEFT") press("SUPER + CTRL + UP")
+is("up is larger there too", table.concat(sent, ", "), "resize 0 80, resize 0 -80, resize -80 0, move 0 -80")
+open("tiled", 0, 0, 600, 600, { floating = false })
+focus("tiled")
+sent = {}
+press("SUPER + CTRL + RIGHT")
+is("a tiled window", table.concat(sent, ", "), "swap r")
+focus(nil)
+sent = {}
+press("SUPER + SHIFT + RETURN")
+is("with no window the browser still opens", table.concat(sent, ", "), "exec omarchy-launch-browser")
+is("with no window the arrows do nothing", (pcall(press, "SUPER + CTRL + RIGHT")), true)
+
+-- With the grid off the keys are as off the grid.
+start("enabled=false\ncolumns=12\nrows=6\npadding=10\n")
+open("a", 10, 46, 290, 190)
+focus("a")
+press("SUPER + CTRL + RIGHT")
+is("grid off", table.concat(sent, ", "), "move 80 0")
+
+-- Keys of one's own, and none.
+start(nil, { move = "SUPER + M", fill = false })
+open("a", 10, 46, 290, 190)
+focus("a")
+press("SUPER + M + RIGHT")
+is("another key", box("a"), "110,46 290x190")
+is("no fill key", bound("SUPER + SHIFT + RETURN"), false)
+is("the usual move keys are left", bound("SUPER + CTRL + RIGHT"), false)
 
 print(passed .. " passed, " .. failed .. " failed")
 os.exit(failed == 0)

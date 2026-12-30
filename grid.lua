@@ -580,8 +580,61 @@ function M.off()
   forget()
 end
 
+-- What a key does on a grid window, and what it does on any other window, or
+-- with the grid off: that is what the key did before it was taken.
+local function on_window(change, otherwise)
+  return function()
+    local window = hl.get_active_window()
+    if window and is_grid(window) then return change(window, grid_of(window)) end
+    local asked = otherwise and otherwise(window)
+    if asked then hl.dispatch(asked) end
+  end
+end
+
+-- Puts a window on other cells, when there are any to go to.
+local function to_cells(window, g, r)
+  if r then place(window, M.box(g, r)) end
+end
+
+local function cells_of(window, g) return M.cells(g, box_of(window)) end
+
+-- Hyprland only unbinds keys that are written in the same order.
+local function unbind_any_order(mods, key)
+  local names = {}
+  for name in mods:gmatch("%a+") do table.insert(names, name) end
+  local function go(chosen, left)
+    if #left == 0 then return hl.unbind(chosen .. key) end
+    for i, name in ipairs(left) do
+      local rest = { table.unpack(left) }
+      table.remove(rest, i)
+      go(chosen .. name .. " + ", rest)
+    end
+  end
+  go("", names)
+end
+
+local ARROWS = { l = { "LEFT", "left" }, r = { "RIGHT", "right" }, u = { "UP", "up" }, d = { "DOWN", "down" } }
+-- How far a window off the grid goes, in pixels. Right and up are larger there too.
+local NUDGE = 80
+local MOVES = { l = { -NUDGE, 0 }, r = { NUDGE, 0 }, u = { 0, -NUDGE }, d = { 0, NUDGE } }
+local SIZES = { l = { -NUDGE, 0 }, r = { NUDGE, 0 }, u = { 0, NUDGE }, d = { 0, -NUDGE } }
+
+-- Any key can be another, or false for none. Focus stays on the Super+arrows
+-- Omarchy has, unless it is given.
 function M.setup(options)
   options = options or {}
+  local function key(name, usual)
+    if options[name] == nil then return usual end
+    return options[name]
+  end
+  local function arrows(mods, description, action)
+    if not mods then return end
+    for name, arrow in pairs(ARROWS) do
+      unbind_any_order(mods, arrow[1])
+      o.bind(mods .. " + " .. arrow[1], description .. " " .. arrow[2], action(name), { repeating = true })
+    end
+  end
+
   settings = load_settings()
 
   hl.on("window.open", function(window) later(window, true) end)
@@ -599,6 +652,44 @@ function M.setup(options)
 
   note_buttons()
   if settings.enabled then start_watching() end
+
+  local selector, float, fill = key("selector", "SUPER + T"), key("float", "SUPER + ALT + T"), key("fill", "SUPER + SHIFT + RETURN")
+  if selector then o.rebind(selector, "Window grid", { panel = "mg.window-grid" }) end
+  if float then o.rebind(float, "Toggle window floating/tiling", hl.dsp.window.float({ action = "toggle" })) end
+  arrows(key("focus", false), "Focus window", function(name) return hl.dsp.focus({ direction = name }) end)
+
+  arrows(key("move", "SUPER + CTRL"), "Move window", function(name)
+    return on_window(function(window, g) to_cells(window, g, M.shift(g, cells_of(window, g), name)) end, function(window)
+      if not window then return end
+      if not window.floating then return hl.dsp.window.swap({ direction = name }) end
+      return hl.dsp.window.move({ x = MOVES[name][1], y = MOVES[name][2], relative = true })
+    end)
+  end)
+  arrows(key("resize", "SUPER + SHIFT"), "Resize window", function(name)
+    return on_window(function(window, g) to_cells(window, g, M.resize(g, cells_of(window, g), name)) end, function(window)
+      return window and hl.dsp.window.resize({ x = SIZES[name][1], y = SIZES[name][2], relative = true })
+    end)
+  end)
+  -- The two windows trade their cells.
+  arrows(key("swap", "SUPER + ALT"), "Swap window", function(name)
+    return on_window(function(window, g)
+      local mine = cells_of(window, g)
+      local other = M.nearest(mine, rects_of(window.workspace.id, g, window.address), name)
+      local other_window = other and hl.get_window("address:" .. other.key)
+      if not other_window then return end
+      place(window, M.box(g, other))
+      place(other_window, M.box(g, mine))
+    end, function(window)
+      return window and hl.dsp.window.move({ into_group = name })
+    end)
+  end)
+  if fill then
+    o.rebind(fill, "Fill the free room", on_window(function(window, g)
+      to_cells(window, g, M.fill(g, cells_of(window, g), rects_of(window.workspace.id, g, window.address)))
+    end, function()
+      return hl.dsp.exec_cmd("omarchy-launch-browser")
+    end))
+  end
 
   _G.mg_window_grid = M
   return M
