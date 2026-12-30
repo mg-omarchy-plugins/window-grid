@@ -24,8 +24,8 @@ The grid is for floating windows, so make workspaces float:
 omarchy hyprland workspace layout default floating
 ```
 
-A workspace that has windows on it keeps its layout until it is empty. `Super+L`
-switches the one in front right away.
+That leaves a workspace with windows on it as it is, and saves the layout it has
+as its own. `Super+L` switches the one in front.
 
 Nothing snaps until you pick a grid with `Super+T`.
 
@@ -35,7 +35,11 @@ Drag or resize a window as on any floating desktop: by its title bar or border,
 or from anywhere in it with `Super` held (left button to move, right to resize).
 It is free while you hold it, and a highlight shows where it will land. When you
 let go, each edge goes to the nearest line. A window that was only moved keeps
-its size.
+its size, on another screen too.
+
+The plugin sees the mouse button go down and come up. Where a press does not
+reach it, which may be so for a drag by a title bar, the window lands once it
+has rested for a quarter of a second, and is picked up again when you move on.
 
 ## Keys
 
@@ -106,9 +110,24 @@ wheel over a number.
 - The settings are in `~/.config/omarchy/window-grid.conf`.
 - The title bars that the `mg.named-workspaces` plugin gives named windows stay
   inside the cell. Omarchy's own title bars on floating windows are not
-  counted, and reach into the padding above the window.
+  counted: they sit above the cell of their window, over the padding and
+  whatever is there.
 - An app that sizes itself in steps, such as a terminal, ends a little short of
   its lines.
+
+## Coming from 0.3
+
+Up to 0.3 this was a tiling layout. It no longer tiles: windows stay where you
+put them, and the sides of super wide screens and dropping a window on another
+one to split it are gone.
+
+- `sides` in `setup()` is ignored.
+- A key you gave in `setup()` wins over the usual key of another. With
+  `focus = "SUPER + ALT"`, as the README once had it, swap has no keys until you
+  give it some.
+- A workspace that was saved with the old layout tiles the usual way. Delete its
+  file in `~/.local/state/omarchy/workspace-layouts/`, or switch it with
+  `Super+L`.
 
 ## Tests
 
