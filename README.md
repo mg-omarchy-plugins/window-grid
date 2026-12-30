@@ -140,7 +140,7 @@ lua tests/hyprland_test.lua
 
 ## Versions
 
-The [releases page](https://github.com/mg-omarchy-plugins/window-grid/releases) says what changed in each version. The middle number goes up for new features, the last one for fixes. `omarchy plugin update mg.window-grid` brings the newest.
+The [releases page](https://github.com/mg-omarchy-plugins/window-grid/releases) says what changed in each version. The first number goes up when the plugin stops working the way it did, the middle one for new features, the last one for fixes. `omarchy plugin update mg.window-grid` brings the newest.
 
 ## License
 
