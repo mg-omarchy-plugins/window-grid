@@ -61,6 +61,51 @@ local fine = grid.grid(40, 40, 10, { x = 0, y = 0, w = 960, h = 640 })
 is("fine grid least", fine.least_w .. " " .. fine.least_h, "6 6")
 is("fine grid at the end", at(grid.cells(fine, { x = 950, y = 630, w = 5, h = 5 })), "34,34 6x6")
 
+-- The nearest window, the free room, and the split.
+local function named(key, x, y, w, h) return { key = key, x = x, y = y, w = w, h = h } end
+local b, c, d = named("b", 0, 0, 4, 6), named("c", 8, 0, 4, 3), named("d", 8, 4, 4, 2)
+local a = named("a", 5, 2, 2, 2)
+local function key(found) return found and found.key or "nil" end
+is("nearest right", key(grid.nearest(a, { b, c, d }, "r")), "c")
+is("nearest left", key(grid.nearest(a, { b, c, d }, "l")), "b")
+is("nearest up, none in its columns", key(grid.nearest(a, { b, c, d }, "u")), "c")
+is("nearest down, none in its columns", key(grid.nearest(a, { b, c, d }, "d")), "d")
+is("nothing that way", key(grid.nearest(b, { c, d }, "l")), "nil")
+is("one on top of it is not that way", key(grid.nearest(a, { named("e", 5, 2, 2, 2) }, "r")), "nil")
+is("in its rows before a closer one that is not", key(grid.nearest(named("a", 0, 0, 2, 2), { named("far", 9, 0, 2, 2), named("near", 3, 4, 2, 2) }, "r")), "far")
+
+is("fills where it is", at(grid.fill(g, a, { b, c })), "4,0 4x6")
+is("fills the room it touches", at(grid.fill(g, named("a", 9, 4, 2, 1), { b, c })), "4,3 8x3")
+is("on top of another, the largest", at(grid.fill(g, named("a", 0, 0, 4, 6), { b, c })), "4,0 4x6")
+is("alone, the whole grid", at(grid.fill(g, a, {})), "0,0 12x6")
+is("no room", at(grid.fill(g, a, { named("f", 0, 0, 12, 6) })), "nil")
+is("room too narrow", at(grid.fill(g, a, { named("f", 0, 0, 11, 6) })), "nil")
+is("fills it already", at(grid.fill(g, named("a", 4, 0, 4, 6), { b, named("f", 8, 0, 4, 6) })), "nil")
+
+local mine, theirs, taken = grid.split(g, named("b", 4, 0, 4, 6), "l")
+is("split near half", at(mine) .. " " .. at(theirs) .. " " .. taken, "4,0 2x6 6,0 2x6 l")
+mine, theirs, taken = grid.split(g, named("b", 4, 0, 5, 6), "r")
+is("split odd", at(mine) .. " " .. at(theirs) .. " " .. taken, "7,0 2x6 4,0 3x6 r")
+mine, theirs, taken = grid.split(g, named("c", 9, 0, 3, 6), "l")
+is("split the other way", at(mine) .. " " .. at(theirs) .. " " .. taken, "9,0 3x3 9,3 3x3 u")
+is("too small to split", at((grid.split(g, named("c", 9, 0, 3, 1), "l"))), "nil")
+
+local row = { named("a", 0, 0, 2, 6), named("b", 4, 0, 4, 6), named("c", 9, 0, 3, 6) }
+local function spot(s) return s and s.beside .. s.side or "nil" end
+local first = grid.next_spot(g, row, "a", nil, "r")
+is("first press", spot(first), "bl")
+local second = grid.next_spot(g, row, "a", first, "r")
+is("second press", spot(second), "br")
+local third = grid.next_spot(g, row, "a", second, "r")
+is("third press", spot(third), "cl")
+is("past the last", spot(grid.next_spot(g, row, "a", third, "r")), "nil")
+is("back again", spot(grid.next_spot(g, row, "a", second, "l")), "bl")
+is("skips one too small", spot(grid.next_spot(g, { row[1], named("b", 4, 0, 3, 1), row[3] }, "a", nil, "r")), "cl")
+is("nothing that way", spot(grid.next_spot(g, row, "a", nil, "u")), "nil")
+
+is("one cell has no room to fill", at(grid.fill(single, named("a", 0, 0, 1, 1), { named("b", 0, 0, 1, 1) })), "nil")
+is("one cell cannot be split", at((grid.split(single, named("b", 0, 0, 1, 1), "l"))), "nil")
+
 local settings = grid.parse("enabled=true\ncolumns=99\nrows=x\npadding=-3")
 is("settings", grid.format(settings), "enabled=true\ncolumns=40\nrows=2\npadding=10\n")
 is("no settings", grid.format(grid.parse(nil)), "enabled=false\ncolumns=3\nrows=2\npadding=10\n")

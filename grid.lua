@@ -16,10 +16,14 @@ local AXES = {
   x = { at = "x", size = "w", max = "cols", least = "least_w" },
   y = { at = "y", size = "h", max = "rows", least = "least_h" },
 }
+AXES.x.cross, AXES.y.cross = AXES.y, AXES.x
 local DIRECTIONS = {
   l = { axis = AXES.x, step = -1 }, r = { axis = AXES.x, step = 1 },
   u = { axis = AXES.y, step = -1 }, d = { axis = AXES.y, step = 1 },
 }
+local OPPOSITE = { l = "r", r = "l", u = "d", d = "u" }
+-- The side to take of a window too small to be cut the way that was asked.
+local ACROSS = { l = "u", r = "u", u = "l", d = "l" }
 
 local LEAST_WIDTH, LEAST_HEIGHT = 120, 80
 
@@ -141,6 +145,120 @@ function M.aside(g, r, others)
     if down then next.y = next.y + 1 end
   end
   return next
+end
+
+-- Twice the middle of a rect along an axis, to stay in whole numbers.
+local function middle(r, a) return 2 * r[a.at] + r[a.size] end
+
+-- The window an arrow points at, of those whose middle is further that way:
+-- one in the same rows or columns before any other, by the gap between the two,
+-- and then the closest middle. Windows may lie over each other, so the gap of
+-- two that overlap counts as none.
+function M.nearest(r, others, name)
+  local direction = DIRECTIONS[name]
+  local a = direction.axis
+  local c = a.cross
+  local best, best_shares, best_gap, best_distance
+  for _, other in ipairs(others) do
+    if direction.step * (middle(other, a) - middle(r, a)) > 0 then
+      local shares = other[c.at] < r[c.at] + r[c.size] and r[c.at] < other[c.at] + other[c.size]
+      local gap = direction.step > 0 and other[a.at] - r[a.at] - r[a.size] or r[a.at] - other[a.at] - other[a.size]
+      gap = shares and math.max(0, gap) or 0
+      local distance = (middle(other, a) - middle(r, a)) ^ 2 + (middle(other, c) - middle(r, c)) ^ 2
+      local better = not best or (shares and not best_shares)
+      if best and shares == best_shares then
+        better = gap < best_gap or (gap == best_gap and distance < best_distance)
+      end
+      if better then best, best_shares, best_gap, best_distance = other, shares, gap, distance end
+    end
+  end
+  return best
+end
+
+-- The room a window can fill: the largest rectangle of cells that no other
+-- window is on. One that covers more of the cells it has now comes first, so a
+-- window with room around it grows where it is, and one that lies on others
+-- goes to the hole they leave. Nil when there is none, or it fills it already.
+function M.fill(g, r, others)
+  local taken = {}
+  for y = 0, g.rows - 1 do taken[y] = {} end
+  for _, other in ipairs(others) do
+    for y = math.max(0, other.y), math.min(g.rows, other.y + other.h) - 1 do
+      for x = math.max(0, other.x), math.min(g.cols, other.x + other.w) - 1 do taken[y][x] = true end
+    end
+  end
+
+  local best, best_covers
+  local function try(x, y, w, h)
+    if w < g.least_w or h < g.least_h then return end
+    local covers = math.max(0, math.min(x + w, r.x + r.w) - math.max(x, r.x)) * math.max(0, math.min(y + h, r.y + r.h) - math.max(y, r.y))
+    local better = not best or covers > best_covers
+    if best and covers == best_covers then
+      local area, best_area = w * h, best.w * best.h
+      better = area > best_area or (area == best_area and (y < best.y or (y == best.y and x < best.x)))
+    end
+    if better then best, best_covers = { x = x, y = y, w = w, h = h }, covers end
+  end
+
+  -- Every run of columns that are free in all the rows from one to another.
+  for top = 0, g.rows - 1 do
+    local free = {}
+    for x = 0, g.cols - 1 do free[x] = true end
+    for bottom = top, g.rows - 1 do
+      local start
+      for x = 0, g.cols do
+        free[x] = x < g.cols and free[x] and not taken[bottom][x]
+        if free[x] and not start then start = x end
+        if not free[x] and start then
+          try(start, top, x - start, bottom - top + 1)
+          start = nil
+        end
+      end
+    end
+  end
+  if not best or same(best, r) then return nil end
+  return best
+end
+
+-- Cuts a rect in two. Gives the half on one side, the rest, and the side that
+-- was taken: the other way round when it is too small to be cut as asked. Nil
+-- when it is too small either way.
+function M.split(g, whole, side)
+  for _, taken in ipairs({ side, ACROSS[side] }) do
+    local direction = DIRECTIONS[taken]
+    local a = direction.axis
+    if whole[a.size] >= 2 * g[a.least] then
+      local mine, theirs = copy(whole), copy(whole)
+      mine[a.size] = math.floor(whole[a.size] / 2)
+      theirs[a.size] = whole[a.size] - mine[a.size]
+      if direction.step > 0 then mine[a.at] = whole[a.at] + theirs[a.size] else theirs[a.at] = whole[a.at] + mine[a.size] end
+      return mine, theirs, taken
+    end
+  end
+end
+
+-- A spot is half of a window: { beside, side }. This is the spot an arrow leads
+-- to from another one: the far side of the same window first, then the near
+-- side of the next window that way that can be cut, and nil past the last. The
+-- rects are the windows as they were before the first press, each with its key.
+function M.next_spot(g, rects, key, spot, name)
+  local by_key = {}
+  for _, r in ipairs(rects) do by_key[r.key] = r end
+  local a = DIRECTIONS[name].axis
+  local beside = spot and by_key[spot.beside]
+  if beside and spot.side ~= name and beside[a.size] >= 2 * g[a.least] then return { beside = spot.beside, side = name } end
+
+  local from, passed = beside or by_key[key], { [key] = true }
+  if spot then passed[spot.beside] = true end
+  while from do
+    local others = {}
+    for _, r in ipairs(rects) do
+      if not passed[r.key] then others[#others + 1] = r end
+    end
+    from = M.nearest(from, others, name)
+    if from and M.split(g, from, OPPOSITE[name]) then return { beside = from.key, side = OPPOSITE[name] } end
+    if from then passed[from.key] = true end
+  end
 end
 
 -- ------------------------------------------------------------- the settings
