@@ -1,5 +1,7 @@
 # Window grid
 
+[![Version](https://img.shields.io/github/v/release/mg-omarchy-plugins/window-grid?label=version)](https://github.com/mg-omarchy-plugins/window-grid/releases)
+
 A grid for floating windows, for [Omarchy](https://omarchy.org). You place and
 size windows yourself, with the mouse or the keys, and each one lands on the
 lines of a grid you pick. Nothing moves a window but you: one that opens, closes
@@ -135,6 +137,10 @@ one to split it are gone.
 lua tests/grid_test.lua
 lua tests/hyprland_test.lua
 ```
+
+## Versions
+
+The [releases page](https://github.com/mg-omarchy-plugins/window-grid/releases) says what changed in each version. The middle number goes up for new features, the last one for fixes. `omarchy plugin update mg.window-grid` brings the newest.
 
 ## License
 
