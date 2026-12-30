@@ -103,17 +103,24 @@ function M.shift(g, r, name)
   return on_grid(g, next) and next or nil
 end
 
--- An arrow moves the right or lower edge that way, or the opposite edge when
--- that one is at the end of the grid. Nil when there is no room.
+-- Right and up make a window larger, left and down smaller, by one cell. The
+-- edge an arrow points along does the moving: the right one, or the upper one.
+-- When that edge is at the end of the grid the opposite one moves instead, so
+-- that a window at the edge of the screen stays there. Nil when there is no room.
 function M.resize(g, r, name)
-  local direction = DIRECTIONS[name]
-  local a = direction.axis
+  local a = DIRECTIONS[name].axis
+  local grows = name == "r" or name == "u"
+  local at_start, at_end = r[a.at] == 0, r[a.at] + r[a.size] == g[a.max]
+  -- The upper edge is where a window starts, the right one where it ends.
+  local own_is_end = a == AXES.x
+  local own_stuck, other_stuck = at_end, at_start
+  if not own_is_end then own_stuck, other_stuck = at_start, at_end end
+  if grows and own_stuck and other_stuck then return nil end
+
+  local moves_end = own_is_end ~= (own_stuck and not other_stuck)
   local next = copy(r)
-  if r[a.at] + r[a.size] < g[a.max] then
-    next[a.size] = next[a.size] + direction.step
-  else
-    next[a.at], next[a.size] = next[a.at] + direction.step, next[a.size] - direction.step
-  end
+  next[a.size] = next[a.size] + (grows and 1 or -1)
+  if not moves_end then next[a.at] = next[a.at] - (grows and 1 or -1) end
   return on_grid(g, next) and next or nil
 end
 

@@ -30,12 +30,21 @@ is("resized", at(grid.drop(g, was, { x = 10, y = 10, w = 420, h = 190 })), "0,0 
 is("shift", at(grid.shift(g, { x = 8, y = 0, w = 3, h = 2 }, "r")), "9,0 3x2")
 is("shift at the edge", at(grid.shift(g, { x = 9, y = 0, w = 3, h = 2 }, "r")), "nil")
 is("shift up at the top", at(grid.shift(g, { x = 9, y = 0, w = 3, h = 2 }, "u")), "nil")
-is("grow", at(grid.resize(g, { x = 0, y = 0, w = 3, h = 2 }, "r")), "0,0 4x2")
-is("shrink", at(grid.resize(g, { x = 0, y = 0, w = 3, h = 2 }, "l")), "0,0 2x2")
-is("no smaller", at(grid.resize(g, { x = 0, y = 0, w = 2, h = 2 }, "l")), "nil")
-is("at the end the other edge, in", at(grid.resize(g, { x = 9, y = 0, w = 3, h = 2 }, "r")), "10,0 2x2")
-is("at the end the other edge, out", at(grid.resize(g, { x = 9, y = 0, w = 3, h = 2 }, "l")), "8,0 4x2")
-is("lower edge down", at(grid.resize(g, { x = 0, y = 0, w = 3, h = 2 }, "d")), "0,0 3x3")
+-- Right and up make it larger, left and down smaller. The right and the upper
+-- edge move, or the opposite one when that edge is at the end of the grid.
+is("right is wider", at(grid.resize(g, { x = 0, y = 2, w = 3, h = 2 }, "r")), "0,2 4x2")
+is("left is narrower", at(grid.resize(g, { x = 0, y = 2, w = 3, h = 2 }, "l")), "0,2 2x2")
+is("up is higher", at(grid.resize(g, { x = 0, y = 2, w = 3, h = 2 }, "u")), "0,1 3x3")
+is("down is lower", at(grid.resize(g, { x = 0, y = 2, w = 3, h = 2 }, "d")), "0,3 3x1")
+is("no narrower", at(grid.resize(g, { x = 0, y = 2, w = 2, h = 2 }, "l")), "nil")
+is("no lower", at(grid.resize(g, { x = 0, y = 2, w = 3, h = 1 }, "d")), "nil")
+is("at the right end the left edge, out", at(grid.resize(g, { x = 9, y = 2, w = 3, h = 2 }, "r")), "8,2 4x2")
+is("at the right end the left edge, in", at(grid.resize(g, { x = 9, y = 2, w = 3, h = 2 }, "l")), "10,2 2x2")
+is("at the top the lower edge, out", at(grid.resize(g, { x = 0, y = 0, w = 3, h = 2 }, "u")), "0,0 3x3")
+is("at the top the lower edge, in", at(grid.resize(g, { x = 0, y = 0, w = 3, h = 2 }, "d")), "0,0 3x1")
+is("all the way across cannot be wider", at(grid.resize(g, { x = 0, y = 0, w = 12, h = 2 }, "r")), "nil")
+is("all the way across, narrower from the right", at(grid.resize(g, { x = 0, y = 0, w = 12, h = 2 }, "l")), "0,0 11x2")
+is("all the way down, lower from the top", at(grid.resize(g, { x = 0, y = 0, w = 3, h = 6 }, "d")), "0,1 3x5")
 
 local one = { x = 2, y = 1, w = 3, h = 2 }
 is("aside", at(grid.aside(g, one, { one })), "3,2 3x2")
