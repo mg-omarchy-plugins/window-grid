@@ -261,6 +261,67 @@ function M.next_spot(g, rects, key, spot, name)
   end
 end
 
+-- Hyprland does not say when a floating window is dragged, sized or let go of.
+-- So the window is looked at again and again, and this tells what happened in
+-- between: "hold" while it is held, "drop" when it is let go of, nothing else.
+-- A window is held when its edges move along with the pointer. One that changes
+-- any other way was placed by its app, by Omarchy or by this plugin.
+--
+-- down is whether a mouse button is: true, false, or nil when that is not
+-- known. Then a held window counts as let go of when the pointer leaves
+-- without it, or when both have come to rest. state.before is the box the
+-- window last rested on, state.box where it is now.
+local WITH_POINTER, LEFT_BEHIND, AT_REST = 3, 4, 250
+
+local function follows(old, new, dx, dy)
+  if dx == 0 and dy == 0 then return false end
+  local moved = false
+  local function along(change, pointer)
+    if change == 0 then return true end
+    moved = true
+    return math.abs(change - pointer) <= WITH_POINTER
+  end
+  return along(new.x - old.x, dx) and along(new.x + new.w - old.x - old.w, dx)
+    and along(new.y - old.y, dy) and along(new.y + new.h - old.y - old.h, dy) and moved
+end
+
+function M.watch(state, box, cursor, down, elapsed)
+  if not state then return { box = copy(box), cursor = { x = cursor.x, y = cursor.y }, held = false } end
+  local dx, dy = cursor.x - state.cursor.x, cursor.y - state.cursor.y
+  local changed = not same(box, state.box)
+  local what
+
+  if not state.held then
+    if not changed then
+      state.before = copy(box)
+    elseif down ~= false and follows(state.box, box, dx, dy) then
+      state.held, state.before, state.still, state.apart = true, state.before or state.box, 0, 0
+      what = "hold"
+    elseif down ~= true then
+      -- Placed by something else: where it rested before says nothing now.
+      state.before = nil
+    end
+  else
+    what = "hold"
+    if down == false then
+      what = "drop"
+    elseif changed then
+      state.still, state.apart = 0, 0
+    elseif down == nil then
+      if math.abs(dx) + math.abs(dy) >= 2 then
+        state.apart = state.apart + 1
+      else
+        state.still = state.still + elapsed
+      end
+      if state.apart >= LEFT_BEHIND or state.still >= AT_REST then what = "drop" end
+    end
+    if what == "drop" then state.held = false end
+  end
+
+  state.box, state.cursor = copy(box), { x = cursor.x, y = cursor.y }
+  return state, what
+end
+
 -- ------------------------------------------------------------- the settings
 
 M.MAX_COLUMNS, M.MAX_ROWS, M.MAX_PADDING = 40, 40, 60

@@ -106,6 +106,37 @@ is("nothing that way", spot(grid.next_spot(g, row, "a", nil, "u")), "nil")
 is("one cell has no room to fill", at(grid.fill(single, named("a", 0, 0, 1, 1), { named("b", 0, 0, 1, 1) })), "nil")
 is("one cell cannot be split", at((grid.split(single, named("b", 0, 0, 1, 1), "l"))), "nil")
 
+-- Telling a drag from other changes. A step is the box, the pointer, and what
+-- is known of the button.
+local function run(down, steps)
+  local state, what, seen = nil, nil, {}
+  for _, s in ipairs(steps) do
+    local button = down
+    if s.down ~= nil then button = s.down end
+    state, what = grid.watch(state, { x = s[1], y = s[2], w = s[3], h = s[4] }, { x = s[5], y = s[6] }, button, s.ms or 25)
+    seen[#seen + 1] = what or "-"
+  end
+  return table.concat(seen, " "), state
+end
+local seen, state = run(true, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 40, 20, 290, 190, 80, 60 }, { 70, 30, 290, 190, 110, 70 } })
+is("dragged", seen, "- - hold hold")
+is("from where it rested", at(state.before), "10,10 290x190")
+is("where it is", at(state.box), "70,30 290x190")
+is("let go", (run(true, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 40, 20, 290, 190, 80, 60 }, { 40, 20, 290, 190, 80, 60, down = false } })), "- - hold drop")
+is("resized by a corner", (run(true, { { 10, 10, 290, 190, 300, 200 }, { 10, 10, 290, 190, 300, 200 }, { 10, 10, 310, 205, 320, 215 } })), "- - hold")
+is("changed on its own", (run(true, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 110, 10, 290, 190, 50, 50 } })), "- - -")
+is("changed while the pointer went elsewhere", (run(true, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 110, 10, 290, 190, 20, 90 } })), "- - -")
+is("button up, not a drag", (run(false, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 40, 20, 290, 190, 80, 60 } })), "- - -")
+is("held still stays held", (run(true, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 40, 20, 290, 190, 80, 60 }, { 40, 20, 290, 190, 80, 60, ms = 2000 } })), "- - hold hold")
+
+local rest = { 40, 20, 290, 190, 80, 60, ms = 100 }
+is("unknown button, came to rest", (run(nil, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 40, 20, 290, 190, 80, 60 }, rest, rest, rest })), "- - hold hold hold drop")
+is("unknown button, the pointer left", (run(nil, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 40, 20, 290, 190, 80, 60 },
+  { 40, 20, 290, 190, 90, 60 }, { 40, 20, 290, 190, 100, 60 }, { 40, 20, 290, 190, 110, 60 }, { 40, 20, 290, 190, 120, 60 } })), "- - hold hold hold hold drop")
+seen, state = run(nil, { { 10, 10, 290, 190, 50, 50 }, { 10, 10, 290, 190, 50, 50 }, { 40, 20, 290, 190, 80, 60 }, rest, rest, rest, rest, { 70, 30, 290, 190, 110, 70 } })
+is("picked up again after an early drop", seen, "- - hold hold hold drop - hold")
+is("picked up from where it was dropped", at(state.before), "40,20 290x190")
+
 local settings = grid.parse("enabled=true\ncolumns=99\nrows=x\npadding=-3")
 is("settings", grid.format(settings), "enabled=true\ncolumns=40\nrows=2\npadding=10\n")
 is("no settings", grid.format(grid.parse(nil)), "enabled=false\ncolumns=3\nrows=2\npadding=10\n")
