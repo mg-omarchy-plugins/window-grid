@@ -1,11 +1,9 @@
 # Window grid
 
-Tiles windows on a grid you pick, for [Omarchy](https://omarchy.org). Windows
-cover whole cells, stretch over the cells nobody uses, and move and grow by
-cells. Drag a window onto another one to split it there. A new window takes half of the focused one. When no window can be split
-any further, the next one floats in the middle. On very fine grids no window gets smaller than about 120 by 80 pixels.
-
-On super wide screens the windows stay in the middle and use the edges last.
+A grid for floating windows, for [Omarchy](https://omarchy.org). You place and
+size windows yourself, with the mouse or the keys, and each one lands on the
+lines of a grid you pick. Nothing moves a window but you: one that opens, closes
+or moves changes no other.
 
 ## Install
 
@@ -20,69 +18,55 @@ Then add this to the end of `~/.config/hypr/hyprland.lua`:
 dofile(os.getenv("HOME") .. "/.config/omarchy/plugins/mg.window-grid/grid.lua").setup()
 ```
 
-Nothing changes until you pick a grid.
+The grid is for floating windows, so make workspaces float:
+
+```sh
+omarchy hyprland workspace layout default floating
+```
+
+A workspace that has windows on it keeps its layout until it is empty. `Super+L`
+switches the one in front right away.
+
+Nothing snaps until you pick a grid with `Super+T`.
+
+## With the mouse
+
+Drag or resize a window as on any floating desktop: by its title bar or border,
+or from anywhere in it with `Super` held (left button to move, right to resize).
+It is free while you hold it, and a highlight shows where it will land. When you
+let go, each edge goes to the nearest line. A window that was only moved keeps
+its size.
 
 ## Keys
 
-| Keys | |
-|---|---|
-| `Super+T` | Pick columns, rows and padding |
-| `Super+arrows` | Go to another window (Omarchy's own) |
-| `Super+Ctrl+arrows` | Trade places with the window there |
-| `Super+Shift+arrows` | Move the window's right or lower edge, or the opposite one at the edge of the screen or when the middle would be left empty |
-| `Super+Ctrl+Shift+arrows` | Place the window beside another one, as with the mouse |
-| `Super+Alt+T` | Float or tile a window, which was `Super+T` |
+| Keys | | In Omarchy these |
+|---|---|---|
+| `Super+T` | Pick columns, rows and padding | floated or tiled a window |
+| `Super+Alt+T` | Float or tile a window | |
+| `Super+Ctrl+arrows` | Move the window one cell | switched windows in a group (left and right) |
+| `Super+Shift+arrows` | Right and up make it one cell larger, left and down smaller | swapped tiled windows |
+| `Super+Alt+arrows` | Switch places with the nearest window that way | moved a window into a group |
+| `Super+Shift+Return` | Fill the room that no other window is on | opened the browser |
+| `Super+Ctrl+Shift+arrows` | Go beside another window, which is cut in two | moved the window to another monitor |
 
-`Super+Ctrl+Left/Right` no longer switches windows in a group; `Super+Alt+Tab`
-does that too. Without a grid, move and resize work on Omarchy's tiling, and on
-floating windows by pixels.
+`Super+arrows` go to another window, as in Omarchy.
 
-## Dragging
+**Resize.** The right edge moves for left and right, the upper edge for up and
+down. When that edge is at the edge of the screen the opposite one moves, so a
+window at the edge stays there.
 
-Drag a window by its title bar, or from anywhere in it with `Super` held. The
-window under the pointer is split in two, and the dragged one takes the half on
-the side the pointer is closest to. A highlight shows that half before you let
-go. If the window cannot be split that way, it is split the other way. A window
-let go of right where it was picked up stays where it was.
+**Fill.** A window with room around it grows into that room. One that lies on
+top of others goes to the largest hole they leave.
 
-`Super+Ctrl+Shift+arrows` go through the same places. The windows move along
-right away. `Esc` before you let go of the keys puts everything back. At the edge of the screen the window goes to the next
-monitor, which is what these keys do in Omarchy.
+**Split.** The first press takes the near half of the nearest window that way.
+The next press takes its far half. The one after that gives that window its
+whole place back and goes on to the next window. Past the last one the window
+goes to the next monitor, which is what these keys do in Omarchy. `Esc` before
+you let go of the keys puts both windows back. A window too small to be cut that
+way is cut the other way. The place a window leaves stays empty.
 
-## Super wide screens
-
-On a screen at least three times as wide as it is high, such as 32:9, the outer
-quarters are sides. They stay free for as long as they can:
-
-```
-1 window     │      │      A      │      │
-2 windows    │      │  A   │  B   │      │
-3 windows    │  C   │  A   │  B   │      │
-4 windows    │  C   │  A   │  B   │  D   │
-```
-
-The third window takes the side closer to the focused one. From the fifth on, a
-new window takes half of the focused one. When a window closes, the others slide
-in toward the middle, so the sides empty first. One that is left alone gets the
-whole middle.
-
-You can put a window on a free side yourself: drag it there, or use
-`Super+Ctrl+Shift+arrows`. `Super+Shift+Right` grows a window into the right one.
-
-- The grid needs at least 4 columns to have sides. They are exact quarters when
-  the columns can be divided by 4.
-- When a workspace goes to another kind of screen, as when the monitor is
-  unplugged, its windows cover that whole screen. Back on the wide one they are
-  where they were.
-- Other screens work as before.
-
-To turn this off, or to have it on less wide screens too:
-
-```lua
-dofile(os.getenv("HOME") .. "/.config/omarchy/plugins/mg.window-grid/grid.lua").setup({
-  sides = false, -- or 2.3, for screens at least that many times as wide as high
-})
-```
+On a window that is not on the grid, and with the grid turned off, each key does
+what it did before: move and resize go by 80 pixels, the others are Omarchy's.
 
 ## Your own keys
 
@@ -93,23 +77,38 @@ dofile(os.getenv("HOME") .. "/.config/omarchy/plugins/mg.window-grid/grid.lua").
   selector = "SUPER + G",
   move = "SUPER + CTRL",       -- held with the arrows
   resize = "SUPER + SHIFT",
+  swap = "SUPER + ALT",
   place = "SUPER + CTRL + SHIFT",
-  focus = "SUPER + ALT",
-  float = false,
+  fill = false,                -- Super+Shift+Return opens the browser again
+  focus = false,
+  float = "SUPER + ALT + T",
 })
 ```
 
-The selector shows the whole screen and how it is split, up to 40 columns and 40
-rows. Left and right change the columns, up and down the rows, `+` and `-` the
-padding. `Enter` applies, `x` turns the grid off, `Esc` leaves it. The mouse
-works too, with the buttons or the wheel over a number.
+The selector shows the whole screen and how it is divided, up to 40 columns and
+40 rows. Left and right change the columns, up and down the rows, `+` and `-`
+the padding. `Enter` applies and puts every window on the new lines, `x` turns
+the grid off, `Esc` leaves it. The mouse works too, with the buttons or the
+wheel over a number.
 
 ## Notes
 
-- One grid for all workspaces. A workspace with an Omarchy layout of its own
-  (scrolling, floating) keeps it.
+- Only ordinary windows that Omarchy's floating mode floated are on the grid.
+  Dialogs, apps that float by a rule of their own, pinned and full screen
+  windows, tiled windows and the scratchpad are left alone.
+- A new window opens in the middle, on the lines. If that is exactly where
+  another one is, it goes one cell right and down.
+- Windows may overlap. On very fine grids no window gets smaller than about 120
+  by 80 pixels.
+- One grid for all workspaces and screens. A window that comes to another screen
+  goes onto the lines there.
+- Turning the grid off leaves every window where it is.
 - The settings are in `~/.config/omarchy/window-grid.conf`.
-- A Hyprland reload keeps windows where they are.
+- The title bars that the `mg.named-workspaces` plugin gives named windows stay
+  inside the cell. Omarchy's own title bars on floating windows are not
+  counted, and reach into the padding above the window.
+- An app that sizes itself in steps, such as a terminal, ends a little short of
+  its lines.
 
 ## Tests
 
