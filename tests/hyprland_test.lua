@@ -109,7 +109,8 @@ local function fresh()
     bind = function(keys, action, options)
       local name = keys .. (options and options.release and " release" or "")
       binds[name] = action
-      return { remove = function() binds[name] = nil end }
+      -- Another bind on the same keys is not this one's to take away.
+      return { remove = function() if binds[name] == action then binds[name] = nil end end }
     end,
     unbind = function(keys) binds[keys] = nil end,
     get_windows = function()
@@ -219,6 +220,8 @@ end
 
 local function press(keys) return binds[keys]() end
 local function bound(keys) return binds[keys] ~= nil end
+-- A key that was held is let go of.
+local function let_go(key) return binds[key .. " release"]() end
 
 -- ---------------------------------------------------------------- the tests
 
@@ -454,6 +457,83 @@ press("SUPER + M + RIGHT")
 is("another key", box("a"), "110,46 290x190")
 is("no fill key", bound("SUPER + SHIFT + RETURN"), false)
 is("the usual move keys are left", bound("SUPER + CTRL + RIGHT"), false)
+
+-- Splitting another window with the arrows.
+start()
+open("a", 10, 46, 190, 590)
+open("b", 410, 46, 390, 590)
+open("c", 910, 46, 290, 590)
+focus("a")
+press("SUPER + CTRL + SHIFT + RIGHT")
+is("near half", box("a") .. " " .. box("b"), "410,46 190x590 610,46 190x590")
+press("SUPER + CTRL + SHIFT + RIGHT")
+is("far half", box("a") .. " " .. box("b"), "610,46 190x590 410,46 190x590")
+press("SUPER + CTRL + SHIFT + RIGHT")
+is("on to the next, cut the other way", box("a") .. " " .. box("c"), "910,46 290x290 910,346 290x290")
+is("the one before is whole again", box("b"), "410,46 390x590")
+is("Esc is bound", bound("SUPER + CTRL + SHIFT + Escape"), true)
+press("SUPER + CTRL + SHIFT + Escape")
+tick()
+is("taken back", box("a") .. " " .. box("b") .. " " .. box("c"), "10,46 190x590 410,46 390x590 910,46 290x590")
+is("Esc is unbound", bound("SUPER + CTRL + SHIFT + Escape"), false)
+
+-- Past the last one, and off the grid: what Omarchy has on the key.
+press("SUPER + CTRL + SHIFT + RIGHT") press("SUPER + CTRL + SHIFT + RIGHT") press("SUPER + CTRL + SHIFT + RIGHT")
+sent = {}
+press("SUPER + CTRL + SHIFT + RIGHT")
+tick()
+is("to the next monitor", table.concat(sent, ", "), "monitor r")
+is("the last one whole again", box("c"), "910,46 290x590")
+is("Esc is unbound then too", bound("SUPER + CTRL + SHIFT + Escape"), false)
+open("dialog", 333, 222, 301, 177, { tags = {} })
+focus("dialog")
+sent = {}
+press("SUPER + CTRL + SHIFT + LEFT")
+is("a dialog goes to the monitor", table.concat(sent, ", "), "monitor l")
+
+-- Let go, then press again: a new start from where things are.
+start()
+open("a", 10, 46, 190, 590)
+open("b", 410, 46, 390, 590)
+focus("a")
+press("SUPER + CTRL + SHIFT + RIGHT")
+let_go("Super_L")
+tick()
+is("Esc is gone with the keys", bound("SUPER + CTRL + SHIFT + Escape"), false)
+is("what was done stays", box("a") .. " " .. box("b"), "410,46 190x590 610,46 190x590")
+press("SUPER + CTRL + SHIFT + RIGHT")
+is("splits what is there now", box("a") .. " " .. box("b"), "610,46 190x290 610,346 190x290")
+let_go("Shift_L")
+tick()
+
+-- Moved by hand in between: a new start as well.
+start()
+open("a", 10, 46, 190, 590)
+open("b", 410, 46, 390, 590)
+open("c", 910, 46, 290, 590)
+focus("a")
+press("SUPER + CTRL + SHIFT + RIGHT")
+windows["a"].at = { x = 10, y = 46 }
+press("SUPER + CTRL + SHIFT + RIGHT")
+is("b stays cut, and is cut again", box("a") .. " " .. box("b"), "610,46 190x290 610,346 190x290")
+
+-- The focus goes, or the window closes, with the keys down.
+start()
+open("a", 10, 46, 190, 590)
+open("b", 410, 46, 390, 590)
+focus("a")
+press("SUPER + CTRL + SHIFT + RIGHT")
+focus("b")
+is("no error", (pcall(press, "SUPER + CTRL + SHIFT + LEFT")), true)
+is("a new start for the one in focus", box("b") .. " " .. box("a"), "410,46 190x290 410,346 190x290")
+close("a")
+is("no error when it is gone", (pcall(press, "SUPER + CTRL + SHIFT + Escape")), true)
+tick()
+is("the one that is left goes back", box("b"), "610,46 190x590")
+
+-- A key of one's own, and none.
+start(nil, { place = false })
+is("no split keys", bound("SUPER + CTRL + SHIFT + RIGHT"), false)
 
 print(passed .. " passed, " .. failed .. " failed")
 os.exit(failed == 0)

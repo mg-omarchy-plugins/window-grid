@@ -598,6 +598,76 @@ end
 
 local function cells_of(window, g) return M.cells(g, box_of(window)) end
 
+local HELD_KEYS = {
+  SUPER = { "Super_L", "Super_R" }, CTRL = { "Control_L", "Control_R" },
+  SHIFT = { "Shift_L", "Shift_R" }, ALT = { "Alt_L", "Alt_R", "Meta_L", "Meta_R" },
+}
+
+-- A walk with the split keys that is still going on: the windows as they were
+-- at the first press, the spot the focused one is on, and the cells it has.
+local session
+
+local function put_back(ended, key)
+  local window, r = hl.get_window("address:" .. key), ended.start[key]
+  if window and r then place(window, M.box(ended.g, r)) end
+end
+
+-- The keys are let go of, or the walk is taken back.
+local function finish(undo)
+  local ended = session
+  if not ended then return end
+  session = nil
+  -- Not from inside one of them.
+  hl.timer(function() for _, bind in ipairs(ended.binds) do bind:remove() end end, { type = "oneshot", timeout = 1 })
+  if not undo then return end
+  if ended.spot then put_back(ended, ended.spot.beside) end
+  put_back(ended, ended.key)
+end
+
+-- The focused window goes beside another one, which is cut in two for it. Each
+-- press of an arrow goes one spot on, and the window that was cut before gets
+-- its whole place back. Past the last one the key does what it did before.
+-- Only ever the focused window and the one beside it are somewhere new, so Esc
+-- can put both back for as long as the keys are held.
+local function split(mods, name, otherwise)
+  local window = hl.get_active_window()
+  if not window or not is_grid(window) then
+    finish()
+    if window then hl.dispatch(otherwise) end
+    return
+  end
+  local key, id = window.address, window.workspace.id
+
+  -- Moved by hand since the last press, or another window: a new walk. The
+  -- cells are compared, as an app may not take the very size it was given.
+  if session and (session.key ~= key or session.id ~= id or not same(M.cells(session.g, box_of(window)), session.mine)) then finish() end
+  if not session then
+    local g = grid_of(window)
+    session = { key = key, id = id, g = g, rects = rects_of(id, g), start = {}, mine = M.cells(g, box_of(window)), binds = {} }
+    for _, r in ipairs(session.rects) do session.start[r.key] = r end
+    for mod in mods:gmatch("%a+") do
+      for _, held in ipairs(HELD_KEYS[mod:upper()] or {}) do
+        table.insert(session.binds, hl.bind(held, function() finish() end,
+          { release = true, ignore_mods = true, non_consuming = true, transparent = true }))
+      end
+    end
+    table.insert(session.binds, hl.bind(mods .. " + Escape", function() finish(true) end))
+  end
+
+  local spot = M.next_spot(session.g, session.rects, key, session.spot, name)
+  local before = session.spot
+  if before and (not spot or spot.beside ~= before.beside) then put_back(session, before.beside) end
+  if not spot then
+    finish()
+    return hl.dispatch(otherwise)
+  end
+  local mine, theirs = M.split(session.g, session.start[spot.beside], spot.side)
+  local beside = hl.get_window("address:" .. spot.beside)
+  if beside then place(beside, M.box(session.g, theirs)) end
+  place(window, M.box(session.g, mine))
+  session.spot, session.mine = spot, mine
+end
+
 -- Hyprland only unbinds keys that are written in the same order.
 local function unbind_any_order(mods, key)
   local names = {}
@@ -682,6 +752,12 @@ function M.setup(options)
     end, function(window)
       return window and hl.dsp.window.move({ into_group = name })
     end)
+  end)
+  local place_keys = key("place", "SUPER + CTRL + SHIFT")
+  arrows(place_keys, "Place window", function(name)
+    local monitors = o.workspaces and o.workspaces.move_window_to_monitor
+    local otherwise = monitors and monitors(name) or hl.dsp.window.move({ monitor = name })
+    return function() split(place_keys, name, otherwise) end
   end)
   if fill then
     o.rebind(fill, "Fill the free room", on_window(function(window, g)
