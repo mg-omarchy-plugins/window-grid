@@ -13,6 +13,8 @@ local configured, layouts, moves = 0, 0, {}
 -- The height of the title bars, when there are any.
 local bar_height
 local active, cursor, shown
+-- Whether a press of the mouse button is seen. A drag by a title bar is not.
+local button_known, pressed = true, false
 
 os.getenv = function(name)
   return ({ HOME = "/test", XDG_CONFIG_HOME = "/test", XDG_RUNTIME_DIR = "/test", HYPRLAND_INSTANCE_SIGNATURE = "one" })[name]
@@ -76,6 +78,7 @@ local function fresh()
   files, windows, order, handlers, timers, binds, sent, moves = {}, {}, {}, {}, {}, {}, {}, {}
   spaces = { [1] = { id = 1, monitor = WIDE }, [11] = { id = 11, monitor = LAPTOP } }
   configured, layouts, bar_height, active, cursor, shown = 0, 0, nil, nil, { x = 0, y = 0 }, nil
+  button_known, pressed = true, false
   o = {
     bind = function(keys, _, action) binds[keys] = action end,
     rebind = function(keys, _, action) binds[keys] = action end,
@@ -170,6 +173,50 @@ end
 -- How many times the plugin put a window somewhere.
 local function placed(key) return moves[key] or 0 end
 
+local function focus(key) active = key end
+
+local function close(key)
+  local window = windows[key]
+  windows[key] = nil
+  for i, other in ipairs(order) do if other == key then table.remove(order, i) break end end
+  if active == key then active = nil end
+  fire("window.destroy", window)
+end
+
+-- Lets some time pass for the timer that looks at the focused window.
+local function watch(ms)
+  local runs
+  repeat
+    local timer
+    for _, other in ipairs(timers) do
+      if other.kind == "repeat" and other.enabled and (not timer or other.timeout < timer.timeout) then timer = other end
+    end
+    if not timer then return end
+    runs = runs or math.max(1, (ms or 25) // timer.timeout)
+    timer.callback()
+    runs = runs - 1
+  until runs == 0
+end
+
+local function drag(key, dx, dy)
+  if button_known and not pressed then
+    pressed = true
+    binds["mouse:272"]()
+  end
+  local window = windows[key]
+  window.at = { x = window.at.x + dx, y = window.at.y + dy }
+  cursor = { x = cursor.x + dx, y = cursor.y + dy }
+  watch()
+end
+
+local function release()
+  if pressed then
+    pressed = false
+    binds["mouse:272 release"]()
+  end
+  watch()
+end
+
 -- ---------------------------------------------------------------- the tests
 
 start()
@@ -245,6 +292,103 @@ is("left alone", placed("x"), 0)
 WIDE.reserved = nil
 open("y", 150, 80, 330, 260)
 is("nothing reserved", box("y"), "110,116 390x202")
+
+-- Let go with the mouse.
+start()
+open("a", 10, 46, 290, 190)
+focus("a")
+watch() watch()
+drag("a", 60, 20)
+is("shows where it would land", shown, "mg.window-grid WIDE 110 46 290 190")
+drag("a", 100, 100)
+is("free while held", box("a"), "170,166 290x190")
+is("shows where it will land", shown, "mg.window-grid WIDE 210 146 290 190")
+release()
+is("lands", box("a"), "210,146 290x190")
+is("hides", shown, "mg.window-grid hide")
+
+-- Never while the button is down.
+watch() watch()
+count = placed("a")
+drag("a", 30, 0)
+watch(5000)
+is("not while held", placed("a"), count)
+release()
+is("back where it was", box("a"), "210,146 290x190")
+
+-- Resized with the mouse: every edge to its line.
+watch() watch()
+w = windows["a"]
+pressed = true
+binds["mouse:272"]()
+w.size = { x = 420, y = 190 }
+cursor = { x = cursor.x + 130, y = cursor.y }
+watch()
+release()
+is("resized", box("a"), "210,146 390x190")
+
+-- An app that takes sizes of its own is placed once.
+start()
+w = open("t", 10, 46, 290, 190)
+w.takes = function(size) return { x = size.x - size.x % 7, y = size.y - size.y % 7 } end
+focus("t")
+watch() watch()
+drag("t", 160, 100)
+release()
+is("as near as it takes", box("t"), "210,146 287x189")
+count = placed("t")
+for _ = 1, 20 do watch(100) end
+is("placed once", placed("t"), count)
+
+-- Gone or out of focus while held.
+start()
+open("a", 10, 46, 290, 190)
+open("b", 510, 46, 290, 190)
+focus("a")
+watch() watch()
+drag("a", 60, 20)
+focus("b")
+is("no error", (pcall(watch)), true)
+is("hides when the focus goes", shown, "mg.window-grid hide")
+release()
+focus("a")
+watch() watch()
+drag("a", 60, 20)
+close("a")
+is("no error when it closes", (pcall(watch)), true)
+is("hides when it closes", shown, "mg.window-grid hide")
+
+-- Without the button: when it comes to rest.
+start()
+button_known = false
+open("a", 10, 46, 290, 190)
+focus("a")
+watch() watch()
+drag("a", 160, 100)
+watch(100) watch(100)
+is("not yet", box("a"), "170,146 290x190")
+watch(100)
+is("at rest", box("a"), "210,146 290x190")
+
+-- Off: no watching.
+start("enabled=false\ncolumns=12\nrows=6\npadding=10\n")
+open("a", 10, 46, 290, 190)
+focus("a")
+watch() watch()
+drag("a", 160, 100)
+release()
+is("off leaves it", box("a"), "170,146 290x190")
+mg_window_grid.set(12, 6, 10)
+is("on again snaps it", box("a"), "210,146 290x190")
+watch() watch()
+drag("a", 100, 0)
+release()
+is("and watches again", box("a"), "310,146 290x190")
+mg_window_grid.off()
+watch() watch()
+drag("a", 60, 0)
+release()
+is("off again leaves it", box("a"), "370,146 290x190")
 
 print(passed .. " passed, " .. failed .. " failed")
 os.exit(failed == 0)

@@ -471,6 +471,95 @@ local function later(window, opened)
   hl.timer(function() settle(hl.get_window(selector), opened) end, { type = "oneshot", timeout = SETTLE })
 end
 
+-- Hyprland cannot be asked whether a mouse button is down. So two keys that
+-- let everything through note each press and release. This is true while one
+-- is down, false once right after it came up, and otherwise not known: a drag
+-- by a title bar never gets as far as a key.
+local BUTTONS = { "mouse:272", "mouse:273" }
+local down_now, came_up = {}, false
+local function button()
+  if next(down_now) then return true end
+  if came_up then
+    came_up = false
+    return false
+  end
+  return nil
+end
+
+local function note_buttons()
+  down_now, came_up = {}, false
+  for _, name in ipairs(BUTTONS) do
+    local through = { ignore_mods = true, non_consuming = true, transparent = true }
+    hl.bind(name, function() down_now[name] = true end, through)
+    hl.bind(name, function()
+      down_now[name] = nil
+      came_up = true
+    end, { release = true, ignore_mods = true, non_consuming = true, transparent = true })
+  end
+end
+
+-- The shell draws the highlight (Landing.qml). It is told only of changes.
+local shown = "hide"
+local function show(text)
+  if text == shown then return end
+  shown = text
+  hl.dispatch(hl.dsp.event("mg.window-grid " .. text))
+end
+
+-- Where a window will be, in its screen's own coordinates.
+local function highlight(window, box)
+  local monitor = window.monitor
+  if not monitor or not monitor.name then return show("hide") end
+  show(string.format("%s %d %d %d %d", monitor.name, round(box.x - (monitor.x or 0)), round(box.y - (monitor.y or 0)), round(box.w), round(box.h)))
+end
+
+-- The focused window is looked at ten times a second, and forty while it is
+-- held, for the highlight to keep up with it.
+local SLOW, FAST = 100, 25
+local slow, fast
+local watched, state
+
+local function pace(held)
+  if fast then fast:set_enabled(held and settings.enabled) end
+  if slow then slow:set_enabled(not held and settings.enabled) end
+end
+
+local function forget()
+  watched, state = nil, nil
+  pace(false)
+  show("hide")
+end
+
+local function look(elapsed)
+  local down = button()
+  local window = hl.get_active_window()
+  local cursor = hl.get_cursor_pos()
+  if not window or not cursor or not is_grid(window) then return forget() end
+  if watched ~= window.address then
+    forget()
+    watched = window.address
+  end
+  local what
+  state, what = M.watch(state, box_of(window), cursor, down, elapsed)
+  if not what then return end
+  local g = grid_of(window)
+  local landing = M.box(g, M.drop(g, state.before, state.box))
+  if what == "hold" then
+    pace(true)
+    highlight(window, landing)
+  else
+    pace(false)
+    show("hide")
+    place(window, landing)
+  end
+end
+
+local function start_watching()
+  slow = slow or hl.timer(function() look(SLOW) end, { type = "repeat", timeout = SLOW })
+  fast = fast or hl.timer(function() look(FAST) end, { type = "repeat", timeout = FAST })
+  forget()
+end
+
 -- Used by the selector: mg_window_grid.set(3, 2, 10), mg_window_grid.off()
 function M.set(columns, rows, padding)
   settings = {
@@ -481,12 +570,14 @@ function M.set(columns, rows, padding)
   }
   save_settings()
   for _, window in ipairs(hl.get_windows()) do snap(window) end
+  start_watching()
 end
 
 -- Windows stay where they are.
 function M.off()
   settings.enabled = false
   save_settings()
+  forget()
 end
 
 function M.setup(options)
@@ -505,6 +596,9 @@ function M.setup(options)
       if not id or (window.workspace and window.workspace.id == id) then later(window) end
     end
   end)
+
+  note_buttons()
+  if settings.enabled then start_watching() end
 
   _G.mg_window_grid = M
   return M
