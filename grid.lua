@@ -371,6 +371,106 @@ local function save_settings()
   return true
 end
 
+-- Omarchy's floating mode puts this tag on every ordinary window it floats, and
+-- not on dialogs or on apps that float by a rule of their own. Those keep their
+-- size, so only tagged windows are grid windows.
+local GRID_TAG = "omarchy-mode-floated"
+-- The windows mg.named-workspaces gives a title bar.
+local NAMED_TAG = "mg-named"
+-- Omarchy places a window a moment after an event; the grid comes after that.
+local SETTLE = 50
+
+-- A tag a rule gave is listed with a star after it.
+local function has_tag(window, name)
+  for _, tag in ipairs(type(window.tags) == "table" and window.tags or {}) do
+    if tag == name or tag == name .. "*" then return true end
+  end
+  return false
+end
+
+-- The room windows have on a screen, the way it is turned, without the bar.
+local function room_of(monitor)
+  if not monitor or not monitor.width or not monitor.height then return nil end
+  local scale = monitor.scale or 1
+  local w, h = round(monitor.width / scale), round(monitor.height / scale)
+  if (monitor.transform or 0) % 2 == 1 then w, h = h, w end
+  local reserved = type(monitor.reserved) == "table" and monitor.reserved or {}
+  local left, top = reserved.left or 0, reserved.top or 0
+  local room = { x = (monitor.x or 0) + left, y = (monitor.y or 0) + top, w = w - left - (reserved.right or 0), h = h - top - (reserved.bottom or 0) }
+  return room.w > 0 and room.h > 0 and room or nil
+end
+
+local function grid_of(window)
+  local room = room_of(window.monitor or (window.workspace and window.workspace.monitor))
+  return room and M.grid(settings.columns, settings.rows, settings.padding, room)
+end
+
+local function is_grid(window)
+  if not settings.enabled or not window or not window.address then return false end
+  if not window.floating or window.mapped == false or window.hidden or window.pinned or (window.fullscreen or 0) ~= 0 then return false end
+  -- Special workspaces, such as the scratchpad, have an id below 1.
+  local id = window.workspace and window.workspace.id
+  if not id or id < 1 or not has_tag(window, GRID_TAG) then return false end
+  return grid_of(window) ~= nil
+end
+
+-- A title bar is part of its window but above where the window says it is.
+local function bar_of(window)
+  if not (hl.plugin and hl.plugin.hyprbars) or not has_tag(window, NAMED_TAG) then return 0 end
+  return tonumber(hl.get_config("plugin.hyprbars.bar_height")) or 0
+end
+
+local function box_of(window)
+  local bar = bar_of(window)
+  return { x = window.at.x, y = window.at.y - bar, w = window.size.x, h = window.size.y + bar }
+end
+
+-- The size first: a window may be sized about its middle, and the move then
+-- puts it right either way.
+local function place(window, box)
+  if same(box_of(window), box) then return end
+  local selector, bar = "address:" .. window.address, bar_of(window)
+  hl.dispatch(hl.dsp.window.resize({ x = box.w, y = box.h - bar, relative = false, window = selector }))
+  hl.dispatch(hl.dsp.window.move({ x = box.x, y = box.y + bar, relative = false, window = selector }))
+end
+
+-- The cells of every grid window on a workspace, but for one.
+local function rects_of(id, g, but)
+  local rects = {}
+  for _, window in ipairs(hl.get_windows()) do
+    if window.address ~= but and is_grid(window) and window.workspace.id == id then
+      local r = M.cells(g, box_of(window))
+      r.key = window.address
+      rects[#rects + 1] = r
+    end
+  end
+  return rects
+end
+
+local function snap(window)
+  if not is_grid(window) then return end
+  local g = grid_of(window)
+  place(window, M.box(g, M.cells(g, box_of(window))))
+end
+
+-- A window that has just become a grid window, or come to another screen, goes
+-- onto the lines, and off any window it would cover exactly. One that is on
+-- its lines already stays, unless it has only just opened.
+local function settle(window, opened)
+  if not is_grid(window) then return end
+  local g, box = grid_of(window), box_of(window)
+  local r = M.cells(g, box)
+  if not opened and same(M.box(g, r), box) then return end
+  place(window, M.box(g, M.aside(g, r, rects_of(window.workspace.id, g, window.address))))
+end
+
+-- A window may not be changed from inside an event, and is read anew after it.
+local function later(window, opened)
+  if not window or not window.address then return end
+  local selector = "address:" .. window.address
+  hl.timer(function() settle(hl.get_window(selector), opened) end, { type = "oneshot", timeout = SETTLE })
+end
+
 -- Used by the selector: mg_window_grid.set(3, 2, 10), mg_window_grid.off()
 function M.set(columns, rows, padding)
   settings = {
@@ -380,8 +480,10 @@ function M.set(columns, rows, padding)
     padding = clamp(padding, 0, M.MAX_PADDING, settings.padding),
   }
   save_settings()
+  for _, window in ipairs(hl.get_windows()) do snap(window) end
 end
 
+-- Windows stay where they are.
 function M.off()
   settings.enabled = false
   save_settings()
@@ -390,6 +492,20 @@ end
 function M.setup(options)
   options = options or {}
   settings = load_settings()
+
+  hl.on("window.open", function(window) later(window, true) end)
+  hl.on("window.update_state", function(window, changes)
+    if changes and changes.float == true then later(window) end
+  end)
+  hl.on("window.fullscreen", function(window) later(window) end)
+  hl.on("window.move_to_workspace", function(window) later(window) end)
+  hl.on("workspace.move_to_monitor", function(workspace)
+    local id = workspace and workspace.id
+    for _, window in ipairs(hl.get_windows()) do
+      if not id or (window.workspace and window.workspace.id == id) then later(window) end
+    end
+  end)
+
   _G.mg_window_grid = M
   return M
 end
