@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mg.window-grid",
   "name": "Window grid",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "mg",
   "description": "Snaps floating windows to a grid you pick, and moves, sizes, swaps and splits them by cells",
   "kinds": [
