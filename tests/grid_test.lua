@@ -146,5 +146,18 @@ local settings = grid.parse("enabled=true\ncolumns=99\nrows=x\npadding=-3")
 is("settings", grid.format(settings), "enabled=true\ncolumns=40\nrows=2\npadding=10\n")
 is("no settings", grid.format(grid.parse(nil)), "enabled=false\ncolumns=3\nrows=2\npadding=10\n")
 
+-- The same cells on another screen, where a window may need more of them.
+local small = grid.grid(12, 6, 10, { x = 0, y = 0, w = 610, h = 310 })
+is("least on a small screen", small.least_w .. " " .. small.least_h, "3 2")
+is("the same cells", at(grid.fit(small, { x = 2, y = 1, w = 5, h = 3 })), "2,1 5x3")
+is("no fewer than a window gets", at(grid.fit(small, { x = 2, y = 1, w = 2, h = 1 })), "2,1 3x2")
+is("and wholly on the grid", at(grid.fit(small, { x = 10, y = 5, w = 2, h = 1 })), "9,4 3x2")
+
+-- The places of windows whose screen went away.
+local kept = grid.parse_kept("0x1 HDMI-A-1 5120 1440 20 51 1680 1369\n0x2 DP-3 960 640 -30 0 400 300\nnonsense\n0x3 eDP-1 1 2 3\n")
+is("kept places", grid.format_kept(kept), "0x1 HDMI-A-1 5120 1440 20 51 1680 1369\n0x2 DP-3 960 640 -30 0 400 300\n")
+is("a kept place", at(kept["0x2"]) .. " on " .. kept["0x2"].screen, "-30,0 400x300 on DP-3")
+is("none kept", grid.format_kept(grid.parse_kept(nil)), "")
+
 print(passed .. " passed, " .. failed .. " failed")
 os.exit(failed == 0)

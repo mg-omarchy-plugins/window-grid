@@ -9,6 +9,8 @@ end
 
 local files, windows, order, spaces, handlers, timers, binds, sent = {}, {}, {}, {}, {}, {}, {}, {}
 local WIDE, LAPTOP
+-- The screens Hyprland lists. One that is going away is still among them, off.
+local screens = {}
 local configured, layouts, moves = 0, 0, {}
 -- The height of the title bars, when there are any.
 local bar_height
@@ -78,6 +80,8 @@ local function fresh()
   WIDE = { name = "WIDE", x = 0, y = 0, width = 1210, height = 646, scale = 1, transform = 0, reserved = { top = 36, right = 0, bottom = 0, left = 0 } }
   LAPTOP = { name = "LAPTOP", x = 1210, y = 0, width = 1620, height = 1292, scale = 2, transform = 0, reserved = { top = 36, right = 0, bottom = 0, left = 0 } }
   files, windows, order, handlers, timers, binds, sent, moves = {}, {}, {}, {}, {}, {}, {}, {}
+  WIDE.enabled, LAPTOP.enabled = true, true
+  screens = { WIDE, LAPTOP }
   spaces = { [1] = { id = 1, monitor = WIDE }, [11] = { id = 11, monitor = LAPTOP } }
   configured, layouts, bar_height, active, cursor, shown = 0, 0, nil, nil, { x = 0, y = 0 }, nil
   button_known, pressed = true, false
@@ -124,6 +128,7 @@ local function fresh()
       return all
     end,
     get_window = window_of,
+    get_monitors = function() return { table.unpack(screens) } end,
     get_active_window = function() return windows[active] end,
     get_cursor_pos = function() return cursor end,
   }
@@ -222,6 +227,52 @@ local function release()
   end
   watch()
 end
+
+-- Hyprland puts a workspace on another screen. Its windows go along, as far
+-- from the corner of that one as they were from the corner of their own.
+-- unseen is for a plugin that does not get to what it put off for later.
+local function carry(space, to, unseen)
+  local from = space.monitor
+  space.monitor = to
+  for _, key in ipairs(order) do
+    local window = windows[key]
+    if window.workspace == space then
+      window.monitor = to
+      window.at = { x = window.at.x - from.x + to.x, y = window.at.y - from.y + to.y }
+    end
+  end
+  for _, handler in ipairs(handlers["workspace.move_to_monitor"] or {}) do handler(space, to) end
+  if not unseen then tick() end
+end
+
+-- A screen goes away. It is off by the time its workspaces are taken from it,
+-- and said to be gone only after that.
+local function unplug(monitor, backup)
+  monitor.enabled = false
+  for _, id in ipairs({ 1, 11 }) do
+    if spaces[id].monitor == monitor then carry(spaces[id], backup) end
+  end
+  for i, screen in ipairs(screens) do if screen == monitor then table.remove(screens, i) break end end
+  fire("monitor.removed", monitor)
+end
+
+-- It comes back, and its workspace comes home.
+local function plug(monitor, space, unseen)
+  monitor.enabled = true
+  screens[#screens + 1] = monitor
+  carry(space, monitor, unseen)
+  if not unseen then fire("monitor.added", monitor) end
+end
+
+-- Hyprland reads its config again. Of what the plugin knew and what it had put
+-- off for later, only its files are left.
+local function reload()
+  handlers, timers, binds = {}, {}, {}
+  dofile("grid.lua").setup()
+  tick()
+end
+
+local KEPT = "/test/hypr/one/mg-window-grid"
 
 local function press(keys) return binds[keys]() end
 local function bound(keys) return binds[keys] ~= nil end
@@ -570,6 +621,127 @@ count = placed("a")
 fire("workspace.move_to_monitor", nil)
 fire("workspace.move_to_monitor", {})
 is("nothing moves", placed("a"), count)
+
+-- A screen that sleeps is gone for a moment: its windows come back to where
+-- they were, and not to where the other screen's grid left them.
+start()
+open("a", 10, 46, 290, 190)
+open("b", 910, 46, 290, 590)
+unplug(WIDE, LAPTOP)
+is("on the same cells of the other screen meanwhile", box("a"), "1220,46 190x190")
+is("the one that had no room too", box("b"), "1820,46 190x590")
+plug(WIDE, spaces[1])
+is("back where it was", box("a"), "10,46 290x190")
+is("and the other one", box("b"), "910,46 290x590")
+is("nothing is kept after that", files[KEPT], "")
+
+-- Hyprland reloads while the screen is away.
+start()
+open("a", 910, 46, 290, 590)
+unplug(WIDE, LAPTOP)
+reload()
+plug(WIDE, spaces[1])
+is("back after a reload", box("a"), "910,46 290x590")
+
+-- And right as it comes back, before the window was put anywhere.
+start()
+open("a", 10, 46, 290, 190)
+unplug(WIDE, LAPTOP)
+plug(WIDE, spaces[1], true)
+reload()
+is("back when the reload came first", box("a"), "10,46 290x190")
+
+-- A reload as the screen goes, before the windows were put anywhere: they go
+-- to the nearest lines of the other screen, and still come back.
+start()
+open("a", 910, 46, 290, 590)
+WIDE.enabled = false
+carry(spaces[1], LAPTOP, true)
+reload()
+is("the nearest lines when the cells are lost", box("a"), "1887,46 123x590")
+plug(WIDE, spaces[1])
+is("and back all the same", box("a"), "910,46 290x590")
+
+-- The screen moved while it was away: the place is counted from its corner.
+start()
+open("a", 10, 46, 290, 190)
+unplug(WIDE, LAPTOP)
+WIDE.x, WIDE.y = 3000, 200
+plug(WIDE, spaces[1])
+is("as far from its corner", box("a"), "3010,246 290x190")
+
+-- Another screen in its place: the grid of that one.
+start()
+open("a", 610, 346, 590, 290)
+unplug(WIDE, LAPTOP)
+WIDE.width = 2410
+plug(WIDE, spaces[1])
+is("the same cells of a larger screen", box("a"), "1210,346 1190x290")
+is("and nothing is kept", files[KEPT], "")
+
+-- A workspace that is sent to another screen: the same cells there, and no
+-- place is left behind, so what is changed there comes along on the way back.
+start()
+w = open("a", 910, 46, 290, 590)
+carry(spaces[1], LAPTOP)
+is("the same cells on the screen it is sent to", box("a"), "1820,46 190x590")
+is("nothing kept of a screen that is there", files[KEPT], nil)
+w.at = { x = 1220, y = 46 }
+carry(spaces[1], WIDE)
+is("and on the way back, from where it was put", box("a"), "10,46 290x590")
+
+-- Taken to another workspace while its screen is away: it has left its place.
+start()
+w = open("a", 910, 46, 290, 590)
+unplug(WIDE, LAPTOP)
+w.workspace = spaces[11]
+fire("window.move_to_workspace", w, spaces[11])
+is("its place is given up", files[KEPT], "")
+w.at, w.workspace = { x = 1220, y = 46 }, spaces[1]
+fire("window.move_to_workspace", w, spaces[1])
+plug(WIDE, spaces[1])
+is("and it does not go back", box("a"), "10,46 290x590")
+
+-- A new grid while the screen is away: the old places are not on its lines.
+start()
+open("a", 10, 46, 290, 190)
+unplug(WIDE, LAPTOP)
+mg_window_grid.set(4, 2, 10)
+plug(WIDE, spaces[1])
+is("the new grid, not the old place", box("a"), "10,46 290x290")
+
+-- A window that opens with an address that was kept is a new window.
+start()
+open("a", 910, 46, 290, 590)
+unplug(WIDE, LAPTOP)
+close("a")
+open("a", 1220, 46, 190, 590)
+plug(WIDE, spaces[1])
+is("a new window with an old address", box("a"), "10,46 290x590")
+
+-- Dragged to another screen, which then goes away: that is the screen it is
+-- seen on, though it was held when it came there.
+start()
+w = open("a", 610, 46, 590, 390)
+focus("a")
+watch() watch()
+drag("a", 300, 0)
+w.monitor, w.workspace = LAPTOP, spaces[11]
+fire("window.move_to_workspace", w, spaces[11])
+drag("a", 400, 100)
+release()
+unplug(LAPTOP, WIDE)
+is("on the wide screen meanwhile", box("a"), "110,146 890x390")
+plug(LAPTOP, spaces[11])
+is("back on the screen it was dragged to", box("a"), "1287,146 590x390")
+
+-- With the grid off nothing is kept, and nothing moved.
+start("enabled=false\ncolumns=12\nrows=6\npadding=10\n")
+open("a", 10, 46, 290, 190)
+unplug(WIDE, LAPTOP)
+plug(WIDE, spaces[1])
+is("off: as Hyprland left it", box("a"), "10,46 290x190")
+is("off: never placed", placed("a"), 0)
 
 -- The timers are only turned on and off when that changes.
 start()

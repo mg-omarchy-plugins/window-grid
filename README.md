@@ -107,7 +107,12 @@ wheel over a number.
 - Windows may overlap. On very fine grids no window gets smaller than about 120
   by 80 pixels.
 - One grid for all workspaces and screens. A window that comes to another screen
-  goes onto the lines there.
+  goes onto the lines there. A workspace that comes to another screen keeps its
+  windows on the cells they had.
+- When a screen is unplugged, or drops out for a moment as it wakes from sleep,
+  its windows wait on another screen, on the same cells. When it is back they
+  go exactly where they were on it, unless you took them to another workspace
+  or picked a new grid in between.
 - Turning the grid off leaves every window where it is.
 - The settings are in `~/.config/omarchy/window-grid.conf`.
 - The title bars that the `mg.named-workspaces` plugin gives named windows stay

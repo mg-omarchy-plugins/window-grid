@@ -100,6 +100,17 @@ function M.drop(g, before, after)
   return r
 end
 
+-- The cells a window had on one screen, on the grid of another: the same ones,
+-- but no fewer than a window gets there.
+function M.fit(g, r)
+  local next = {}
+  for _, a in pairs(AXES) do
+    local size = math.min(g[a.max], math.max(g[a.least], r[a.size]))
+    next[a.size], next[a.at] = size, math.max(0, math.min(r[a.at], g[a.max] - size))
+  end
+  return next
+end
+
 local function on_grid(g, r)
   return r.x >= 0 and r.y >= 0 and r.w >= g.least_w and r.h >= g.least_h and r.x + r.w <= g.cols and r.y + r.h <= g.rows
 end
@@ -353,6 +364,33 @@ function M.format(settings)
     tostring(settings.enabled), settings.columns, settings.rows, settings.padding)
 end
 
+-- A screen that is turned off or unplugged takes its grid with it: Hyprland
+-- puts its workspaces on another screen, where the windows get the grid of
+-- that one. So the place a window had is kept, counted from the corner of its
+-- screen, and the window goes back to it when its workspace comes home. A
+-- screen that sleeps may be gone for no more than a moment as it wakes.
+--
+-- A line for each window: its address, the screen by name and size, the box.
+function M.parse_kept(text)
+  local kept = {}
+  for line in tostring(text or ""):gmatch("[^\n]+") do
+    local address, screen, rest = line:match("^(%S+) (%S+) (.+)$")
+    local n = {}
+    for number in (rest or ""):gmatch("%-?%d+") do n[#n + 1] = tonumber(number) end
+    if address and #n == 6 then kept[address] = { screen = screen, sw = n[1], sh = n[2], x = n[3], y = n[4], w = n[5], h = n[6] } end
+  end
+  return kept
+end
+
+function M.format_kept(kept)
+  local lines = {}
+  for address, k in pairs(kept) do
+    lines[#lines + 1] = string.format("%s %s %d %d %d %d %d %d\n", address, k.screen, round(k.sw), round(k.sh), round(k.x), round(k.y), round(k.w), round(k.h))
+  end
+  table.sort(lines)
+  return table.concat(lines)
+end
+
 -- ----------------------------------------------------------------- Hyprland
 
 local settings
@@ -393,16 +431,24 @@ local function has_tag(window, name)
   return false
 end
 
--- The room windows have on a screen, the way it is turned, without the bar.
-local function room_of(monitor)
+-- A screen by its name, its corner and its size, the way it is turned, and
+-- the room windows have on it without the bar, counted from its corner.
+local function screen_of(monitor)
   if not monitor or not monitor.width or not monitor.height then return nil end
   local scale = monitor.scale or 1
   local w, h = round(monitor.width / scale), round(monitor.height / scale)
   if (monitor.transform or 0) % 2 == 1 then w, h = h, w end
   local reserved = type(monitor.reserved) == "table" and monitor.reserved or {}
   local left, top = reserved.left or 0, reserved.top or 0
-  local room = { x = (monitor.x or 0) + left, y = (monitor.y or 0) + top, w = w - left - (reserved.right or 0), h = h - top - (reserved.bottom or 0) }
-  return room.w > 0 and room.h > 0 and room or nil
+  local room = { x = left, y = top, w = w - left - (reserved.right or 0), h = h - top - (reserved.bottom or 0) }
+  return { name = monitor.name, x = monitor.x or 0, y = monitor.y or 0, w = w, h = h, room = room.w > 0 and room.h > 0 and room or nil }
+end
+
+-- That room, where it is.
+local function room_of(monitor)
+  local screen = screen_of(monitor)
+  local room = screen and screen.room
+  return room and { x = screen.x + room.x, y = screen.y + room.y, w = room.w, h = room.h }
 end
 
 local function grid_of(window)
@@ -461,14 +507,96 @@ end
 -- The window that is looked at for a drag, and what is known of it (M.watch).
 local watched, state
 
--- A window that has just become a grid window, or come to another screen, goes
--- onto the lines, and off any window it would cover exactly. One that is on
--- its lines already stays, unless it has only just opened. One that is held is
--- left to the hand that holds it: it lands when it is let go of.
+-- The screen each grid window was last seen on, the cells each one brings
+-- along to a screen it has just come to, and the places that are kept
+-- (M.parse_kept). The first two are lost when Hyprland reads its config
+-- again, which a screen that is plugged in brings about. What is kept must
+-- not be, so it is in a file: in the folder of this run of Hyprland, as
+-- another run has other addresses.
+local seen, coming, kept = {}, {}, {}
+
+local function kept_path()
+  local runtime, instance = os.getenv("XDG_RUNTIME_DIR"), os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
+  return runtime and instance and runtime .. "/hypr/" .. instance .. "/mg-window-grid"
+end
+
+local function load_kept()
+  local path = kept_path()
+  local file = path and io.open(path, "r")
+  local text = file and file:read("*a")
+  if file then file:close() end
+  return M.parse_kept(text)
+end
+
+local function save_kept()
+  local path = kept_path()
+  local file = path and io.open(path, "w")
+  if not file then return end
+  file:write(M.format_kept(kept))
+  file:close()
+end
+
+-- A window gives up the place that is kept for it.
+local function give_up(address)
+  if not kept[address] then return end
+  kept[address] = nil
+  save_kept()
+end
+
+-- A screen that is going away is still listed while its workspaces are taken
+-- from it, but it is off by then.
+local function is_there(name)
+  for _, monitor in ipairs(hl.get_monitors()) do
+    if monitor.name == name then return monitor.enabled ~= false end
+  end
+  return false
+end
+
+-- A workspace has come to another screen, and Hyprland has moved its windows
+-- as far from the corner of that one as they were from the corner of their
+-- own. Nothing else has touched them yet, so where a window is now tells the
+-- place it had. It brings its cells along: every screen has as many. And when
+-- its screen is gone, the place is kept. A window that is away already keeps
+-- the place it first left. True when one is kept.
+local function leave(window)
+  local from, to = seen[window.address], screen_of(window.monitor)
+  if not to or not to.name or not is_grid(window) then return false end
+  seen[window.address] = to
+  if not from or from.name == to.name or not from.room then return false end
+  local box = box_of(window)
+  box.x, box.y = box.x - to.x, box.y - to.y
+  coming[window.address] = M.cells(M.grid(settings.columns, settings.rows, settings.padding, from.room), box)
+  if kept[window.address] or is_there(from.name) then return false end
+  kept[window.address] = { screen = from.name, sw = from.w, sh = from.h, x = box.x, y = box.y, w = box.w, h = box.h }
+  return true
+end
+
+-- The place that is kept for a window on the screen it is on now, and no
+-- longer after this. None when another screen of that name came in its place.
+local function home_of(window)
+  local k, screen = kept[window.address], seen[window.address]
+  if not k or k.screen ~= screen.name then return nil end
+  give_up(window.address)
+  if k.sw ~= screen.w or k.sh ~= screen.h then return nil end
+  return { x = screen.x + k.x, y = screen.y + k.y, w = k.w, h = k.h }
+end
+
+-- A window that has just become a grid window goes onto the lines, and off
+-- any window it would cover exactly. One that is on its lines already stays,
+-- unless it has only just opened. One that is held is left to the hand that
+-- holds it: it lands when it is let go of. One that came to another screen
+-- with its workspace takes the cells it had, and one that came back to its
+-- own screen goes where it was.
 local function settle(window, opened)
   if not is_grid(window) then return end
+  seen[window.address] = screen_of(window.monitor)
+  local brought = coming[window.address]
+  coming[window.address] = nil
   if watched == window.address and state and state.held then return end
+  local home = not opened and home_of(window)
+  if home then return place(window, home) end
   local g, box = grid_of(window), box_of(window)
+  if brought and not opened then return place(window, M.box(g, M.fit(g, brought))) end
   local r = M.cells(g, box)
   if not opened and same(M.box(g, r), box) then return end
   place(window, M.box(g, M.aside(g, r, rects_of(window.workspace.id, g, window.address))))
@@ -597,6 +725,9 @@ function M.set(columns, rows, padding)
     padding = clamp(padding, 0, M.MAX_PADDING, settings.padding),
   }
   save_settings()
+  -- The places that are kept were on the lines of the grid before this one.
+  coming, kept = {}, {}
+  save_kept()
   for _, window in ipairs(hl.get_windows()) do snap(window) end
   start_watching()
 end
@@ -745,22 +876,58 @@ function M.setup(options)
   end
 
   settings = load_settings()
+  seen, coming, kept = {}, {}, load_kept()
 
-  hl.on("window.open", function(window) later(window, true) end)
+  -- An address that is kept and opens again is another window's now.
+  hl.on("window.open", function(window)
+    if window and window.address then
+      coming[window.address] = nil
+      give_up(window.address)
+    end
+    later(window, true)
+  end)
   hl.on("window.update_state", function(window, changes)
     if changes and changes.float == true then later(window) end
   end)
   hl.on("window.fullscreen", function(window) later(window) end)
-  hl.on("window.move_to_workspace", function(window) later(window) end)
+  -- A window that is taken to another workspace has left its place.
+  hl.on("window.move_to_workspace", function(window)
+    if window and window.address then
+      coming[window.address] = nil
+      give_up(window.address)
+    end
+    later(window)
+  end)
   hl.on("workspace.move_to_monitor", function(workspace)
     -- Without a workspace to go by, no window is touched.
     local kind = type(workspace)
     local id = (kind == "table" or kind == "userdata") and workspace.id
     if not id then return end
+    local more = false
     for _, window in ipairs(hl.get_windows()) do
-      if window.workspace and window.workspace.id == id then later(window) end
+      if window.workspace and window.workspace.id == id then
+        more = leave(window) or more
+        later(window)
+      end
     end
+    if more then save_kept() end
   end)
+  -- After a reload: the windows are seen where they are, and one that came
+  -- back to its screen while nothing was looking goes where it was. A place
+  -- whose window has closed is no longer kept.
+  hl.timer(function()
+    local open = {}
+    for _, window in ipairs(hl.get_windows()) do
+      open[window.address] = true
+      if is_grid(window) then
+        seen[window.address] = seen[window.address] or screen_of(window.monitor)
+        if kept[window.address] then settle(window) end
+      end
+    end
+    for address in pairs(kept) do
+      if not open[address] then give_up(address) end
+    end
+  end, { type = "oneshot", timeout = SETTLE })
 
   note_buttons()
   if settings.enabled then start_watching() end
